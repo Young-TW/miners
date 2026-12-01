@@ -44,6 +44,7 @@ cargo test --workspace --all-features --locked
 - 兩個 clients 同時 reveal 同一格：只有一個有效 Update，雙方都有 ACK；Pong barrier 確認無額外 Update。
 - 斷線後等 roster 確認，再憑 session token 重連且 player id 不變。
 - 有效 session 可直接取代仍在 half-open 狀態的舊連線，新連線可操作且舊 socket 被關閉。
+- Client 送出 Ping 後只關閉 TCP write half，仍能收到已排隊的 Pong，不會被誤當成主動剪除。
 - 單目標訊息 queue 已滿時會剪除慢連線、轉移 host 並通知健康玩家。
 - 同批剪除兩個慢連線只發出一個連續的 roster revision，不制造健康 client 的假 gap。
 - 錯誤 protocol version 收到明確 Error。

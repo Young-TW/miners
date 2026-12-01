@@ -85,5 +85,6 @@ Client A             Network              Room actor             Client B
 - 建立時分配不含 `0/1/I/O` 的 6 字元房碼。
 - Registry `Mutex` 只用於短查找／插入／刪除，不跨越遊戲或 socket await。
 - 隨機 64-bit session token 對應玩家身分；有效 token 會原子取代舊連線，即使舊 TCP 仍 half-open，也會通知並關閉舊 I/O。延遲送達的舊封包與 Disconnect 因 connection id 已過期而被忽略。
+- 房間主動剪除／取代會立即取消舊 writer；一般 read EOF 則保留有界 drain 時間，讓已排隊的 Pong／ACK 等回應可送達。drain 逾時會取消 writer，不留下 detached task。
 - 主辦者斷線時轉移給任一仍連線玩家。
 - 全部離線後保留 30 秒；超時才從 registry 刪除。記憶體狀態不持久化。

@@ -401,6 +401,29 @@ async fn disconnected_player_reconnects_with_session_and_keeps_player_id() {
     .await;
 }
 
+#[tokio::test]
+async fn write_half_close_still_receives_queued_pong() {
+    let server = start_server().await;
+    let mut client = connect_client(
+        server.address,
+        Connect::Create {
+            player_name: "Half close".into(),
+            config: test_config(),
+        },
+    )
+    .await;
+
+    send(&mut client.stream, &ClientMessage::Ping { nonce: 505 }).await;
+    tokio::io::AsyncWriteExt::shutdown(&mut client.stream)
+        .await
+        .expect("shut down only the client write half");
+
+    wait_for(&mut client, "Pong after write-half close", |message| {
+        matches!(message, ServerMessage::Pong { nonce: 505 })
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn valid_session_replaces_half_open_connection_and_closes_the_old_socket() {
     let server = start_server().await;

@@ -68,17 +68,21 @@ pub async fn serve(stream: TcpStream, rooms: Arc<Rooms>, connection: u64) {
     }
 
     let writer_commands = commands.clone();
-    let writer = tokio::spawn(write_messages(
+    let mut writer = tokio::spawn(write_messages(
         write,
         incoming,
         writer_commands,
         player,
         connection,
     ));
+    let mut closed_by_room = false;
     loop {
         tokio::select! {
             biased;
-            _ = &mut shutdown => break,
+            _ = &mut shutdown => {
+                closed_by_room = true;
+                break;
+            },
             message = read_frame_async::<ClientMessage, _>(&mut read) => {
                 let Ok(message) = message else { break; };
                 if commands
@@ -99,9 +103,14 @@ pub async fn serve(stream: TcpStream, rooms: Arc<Rooms>, connection: u64) {
         .send(Command::Disconnect { player, connection })
         .await;
     drop(commands);
-    // The peer is gone or this connection was explicitly superseded/pruned. Cancel the writer
-    // too, so a blocked socket write cannot leave a detached task holding the old socket open.
-    writer.abort();
+    if closed_by_room {
+        // Replacement/pruning must also unblock a stuck write immediately.
+        writer.abort();
+    } else if timeout(HANDSHAKE_TIMEOUT, &mut writer).await.is_err() {
+        // A read EOF can follow valid packets whose responses are still queued. Give the writer
+        // a bounded drain window, but never leave a detached task holding the old socket open.
+        writer.abort();
+    }
     let _ = writer.await;
 }
 
