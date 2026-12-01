@@ -1,0 +1,25 @@
+[workspace]
+members = ["crates/core", "crates/protocol"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.81"
+license = "MIT OR Apache-2.0"
+authors = ["Young-TW"]
+
+[workspace.dependencies]
+miners-core = { path = "crates/core" }
+miners-protocol = { path = "crates/protocol" }
+eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+postcard = { version = "1.1", features = ["alloc"] }
+rand = "0.8"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
