@@ -1,4 +1,7 @@
-use std::{net::SocketAddr, time::Duration};
+use std::{
+    net::SocketAddr,
+    time::{Duration, Instant},
+};
 
 use miners_core::{Action, GameConfig, GamePhase, MatchUpdate, RoomSnapshot};
 use miners_protocol::{
@@ -424,4 +427,63 @@ async fn protocol_version_mismatch_receives_error() {
         }
         other => panic!("expected protocol mismatch Error, received {other:?}"),
     }
+}
+
+/// Run with `cargo test --release -p miners-server --test network loopback_action_latency -- --ignored --nocapture`.
+///
+/// Sequential flag/unflag actions keep the board ungenerated and make every request a real
+/// one-cell update. This is deliberately informational rather than a flaky wall-clock assertion.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "performance benchmark; run explicitly with --ignored --nocapture"]
+async fn loopback_action_latency() {
+    const WARMUP: u64 = 16;
+    const SAMPLES: usize = 256;
+
+    let server = start_server().await;
+    let mut client = connect_client(
+        server.address,
+        Connect::Create {
+            player_name: "Benchmark".into(),
+            config: test_config(),
+        },
+    )
+    .await;
+    send(&mut client.stream, &ClientMessage::Start).await;
+    let initial_revision = playing_snapshot(&mut client).await.revision;
+
+    let mut timings = Vec::with_capacity(SAMPLES);
+    for request_id in 1..=WARMUP + SAMPLES as u64 {
+        let started = Instant::now();
+        send(
+            &mut client.stream,
+            &ClientMessage::Action {
+                request_id,
+                action: Action::Flag { index: 0 },
+            },
+        )
+        .await;
+        let result = receive_action_result(&mut client, request_id).await;
+        assert_eq!(
+            result.revision,
+            initial_revision + request_id,
+            "one revision per action"
+        );
+        assert_eq!(result.updates.len(), 1, "one atomic update per action");
+        assert_eq!(result.updates[0].cells.len(), 1, "one changed cell");
+        if request_id > WARMUP {
+            timings.push(started.elapsed());
+        }
+    }
+
+    timings.sort_unstable();
+    let mean = timings.iter().sum::<Duration>() / timings.len() as u32;
+    let p50 = timings[timings.len() / 2];
+    let p95 = timings[(timings.len() * 95).div_ceil(100) - 1];
+    println!(
+        "loopback flag Update+ACK ({} samples): mean {:.1} us, p50 {:.1} us, p95 {:.1} us",
+        timings.len(),
+        mean.as_secs_f64() * 1_000_000.0,
+        p50.as_secs_f64() * 1_000_000.0,
+        p95.as_secs_f64() * 1_000_000.0,
+    );
 }

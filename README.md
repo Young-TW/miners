@@ -1,0 +1,124 @@
+# Miners
+
+以 **Rust + egui/eframe** 實作的桌面版多人競技 Minesweeper。由獨立伺服器裁定棋盤與計分，支援任意玩家自由組成任意隊伍，不會自動平衡人數。
+
+## 功能
+
+- 任意分隊：FFA、`n vs n`、`2v2v3`、甚至每隊人數都不同。
+- 多房間、6 字元房碼、主辦者換隊／新增隊伍、玩家自行換隊。
+- 同一張棋盤即時競技、隊伍計分與並列勝利、斷線身分重連、再開新局。
+- 首次有效 reveal 保證安全；空白連鎖、插旗、數字 chord。
+- 原生桌面 GUI、棋盤縮放、旗幟模式、即時 Ping 與操作 RTT。
+- TCP `TCP_NODELAY` + compact binary protocol；只同步變更的格子與隊伍分數。
+- 完整 revision 檢查、差量 gap 偵測與全快照重新同步。
+- 伺服器不傳送私有 generation seed 或尚未公開的地雷位置。
+
+## 快速開始
+
+### NixOS / Nix flakes（已鎖定工具鏈）
+
+```bash
+nix develop
+cargo build --release --locked
+```
+
+### 一般 Rust 環境
+
+安裝 stable Rust（建議目前 stable；workspace 最低宣告 Rust 1.81），以及 eframe 在您的平台所需的視窗／OpenGL 開發函式庫，再執行：
+
+```bash
+cargo build --release --locked
+```
+
+Linux 若缺少套件，常見相依包含 `pkg-config`、X11/Wayland、`libxkbcommon` 與 OpenGL 開發檔。`flake.nix` 是可重現的完整範例。
+
+### 啟動伺服器
+
+同一台電腦試玩：
+
+```bash
+cargo run --release -p miners-server
+# 預設監聽 127.0.0.1:7000
+```
+
+區域網路多人：
+
+```bash
+cargo run --release -p miners-server -- --bind 0.0.0.0:7000
+```
+
+請在防火牆允許 **TCP 7000**。其他玩家要使用主機的 LAN IP，不能使用各自電腦的 `127.0.0.1`。
+
+### 啟動 GUI
+
+每個玩家開一個客戶端，同一台電腦也可開多個：
+
+```bash
+cargo run --release -p miners
+```
+
+1. 輸入玩家名稱與伺服器位址。
+2. 第一位玩家按 **Create room**，其他人輸入房碼再按 **Join room**。
+3. 主辦者新增隊伍，玩家自行換隊；主辦者也可代為調整，或按 **One player per team (FFA)**。
+4. 主辦者按 **START ROUND**。
+5. 回合結束後，主辦者可按 **NEW ROUND** 保留玩家與分隊再開一局。
+
+## 操作與計分
+
+| 操作 | 效果 |
+| --- | --- |
+| 左鍵隱藏格 | reveal |
+| 右鍵隱藏／已插旗格 | 插旗／取消旗幟 |
+| 左鍵已翻開的數字 | 周圍旗數等於數字時 chord |
+| Flag mode | 讓左鍵也執行插旗，適合觸控或單鍵滑鼠 |
+| Cell size | 調整格子大小，大地圖可平移捲動 |
+
+計分以**隊伍**累計：
+
+- 翻開安全格：每格 `+1`。
+- 翻開地雷：`−5`，地雷保持已翻開。
+- 回合結束時：正確旗幟每面 `+10`，錯誤旗幟每面 `−2`。
+- 翻開所有安全格，或將所有地雷翻開／標記時，回合結束。
+- 最高分隊伍獲勝，同分可並列；負分也可能成為最高分。
+
+黃色邊框代表操作已送出但尚未收到伺服器 ACK；最終結果一律由伺服器決定。
+
+## 文件
+
+- [架構與低延遲同步設計](docs/ARCHITECTURE.md)
+- [Wire protocol v1](docs/PROTOCOL.md)
+- [自動／手動測試與驗收](docs/TESTING.md)
+
+## 開發與檢查
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features --locked
+cargo run -p miners-protocol --example size
+```
+
+`scripts/check.sh` 會依序執行格式、clippy 與全部測試。CI 設定位於 `.github/workflows/ci.yml`。
+
+## 專案結構
+
+```text
+crates/
+  core/       # 唯一權威規則、私有棋盤、任意分隊與計分
+  protocol/   # 版本化訊息、4-byte framing、同步／非同步 codec
+  server/     # Tokio 多房間 actor、TCP、有界廣播與重連
+  client/     # eframe GUI、專用讀寫執行緒、差量合併與測試
+docs/         # 架構、協定與測試文件
+```
+
+## 限制與安全邊界
+
+- 房間與分數只存在伺服器記憶體；最後一人離線後保留 30 秒供重連，之後刪除。重啟伺服器會失去所有房間。
+- 新玩家只能在 Lobby 加入；遊戲中可憑原 session token 重連既有身分。
+- 單一棋盤最多 10,000 格、寬高各 2–100；frame 上限 4 MiB；全伺服器最多 4,096 個同時連線。
+- 原始 TCP **沒有 TLS**；session token 不是帳號密碼。公網使用建議放在 WireGuard/Tailscale 等信任網路後，勿直接暴露給不受信任的使用者。
+- 伺服器權威可防止竄改分數與直接讀取隱藏棋盤，但不能防止玩家使用視覺輔助、自動輸入或伺服器管理者作弊。
+
+## 授權
+
+本專案採雙重授權，可選擇 [MIT](LICENSE-MIT) 或 [Apache License 2.0](LICENSE-APACHE)。
