@@ -244,8 +244,10 @@ impl Room {
                 self.broadcast_state();
                 Ok(())
             }
-            ClientMessage::Restart { config } => {
+            ClientMessage::Restart { mut config } => {
                 self.require_host(player)?;
+                config.validate().map_err(|error| error.to_string())?;
+                config.seed ^= OsRng.gen::<u64>();
                 self.game
                     .restart(config)
                     .map_err(|error| error.to_string())?;

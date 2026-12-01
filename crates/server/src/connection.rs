@@ -74,22 +74,17 @@ pub async fn serve(stream: TcpStream, rooms: Arc<Rooms>, connection: u64) {
         player,
         connection,
     ));
-    loop {
-        match read_frame_async::<ClientMessage, _>(&mut read).await {
-            Ok(message) => {
-                if commands
-                    .send(Command::Packet {
-                        player,
-                        connection,
-                        message,
-                    })
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            Err(_) => break,
+    while let Ok(message) = read_frame_async::<ClientMessage, _>(&mut read).await {
+        if commands
+            .send(Command::Packet {
+                player,
+                connection,
+                message,
+            })
+            .await
+            .is_err()
+        {
+            break;
         }
     }
     let _ = commands

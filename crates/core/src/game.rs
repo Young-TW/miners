@@ -300,7 +300,7 @@ impl Match {
             room: room.into(),
             revision: self.revision,
             phase: self.phase,
-            config: self.board.config(),
+            config: self.board.public_config(),
             players: self.players.values().cloned().collect(),
             teams: self.teams.values().cloned().collect(),
             cells: self.board.snapshot(),
@@ -479,6 +479,57 @@ mod tests {
     }
 
     #[test]
+    fn revealing_all_safe_cells_keeps_correct_flags_and_awards_bonus() {
+        let mut game = Match::new(GameConfig {
+            width: 3,
+            height: 3,
+            mines: 2,
+            seed: 33,
+        })
+        .unwrap();
+        game.add_team(1, "Red").unwrap();
+        game.add_player(1, "Alice", 1).unwrap();
+        game.start().unwrap();
+        game.apply(1, Action::Reveal { index: 4 }).unwrap();
+        let flagged_mine = (0..9)
+            .find(|&index| {
+                game.board.is_mine(index).unwrap()
+                    && game.board.snapshot()[index as usize].state == CellState::Hidden
+            })
+            .unwrap();
+        game.apply(
+            1,
+            Action::Flag {
+                index: flagged_mine,
+            },
+        )
+        .unwrap();
+        let safe_to_reveal: Vec<u32> = (0..9)
+            .filter(|&index| {
+                !game.board.is_mine(index).unwrap()
+                    && game.board.snapshot()[index as usize].state == CellState::Hidden
+            })
+            .collect();
+        for index in safe_to_reveal {
+            if game.phase() == GamePhase::Playing
+                && game.board.snapshot()[index as usize].state == CellState::Hidden
+            {
+                game.apply(1, Action::Reveal { index }).unwrap();
+            }
+        }
+        assert_eq!(game.phase(), GamePhase::Finished);
+        let team = &game.teams[&1];
+        assert_eq!(team.stats.safe_revealed, 7);
+        assert_eq!(team.stats.mines_hit, 0);
+        assert_eq!(team.stats.correct_flags, 1);
+        assert_eq!(team.score, 17);
+        let final_snapshot = game.snapshot("DONE");
+        let flag = &final_snapshot.cells[flagged_mine as usize];
+        assert_eq!(flag.state, CellState::Flagged);
+        assert!(flag.mine);
+    }
+
+    #[test]
     fn equal_best_scores_produce_shared_winners() {
         let mut game = game();
         game.teams.get_mut(&1).unwrap().score = 7;
@@ -492,6 +543,10 @@ mod tests {
         let mut game = game();
         game.add_player(1, "Alice", 1).unwrap();
         let snapshot = game.snapshot("ABCD");
+        assert_eq!(
+            snapshot.config.seed, 0,
+            "snapshots never reveal the private seed"
+        );
         let bytes = postcard::to_allocvec(&snapshot).unwrap();
         let decoded: RoomSnapshot = postcard::from_bytes(&bytes).unwrap();
         assert_eq!(decoded, snapshot);
@@ -541,7 +596,13 @@ mod tests {
         finished.restart(new_config).unwrap();
         let snapshot = finished.snapshot("NEXT");
         assert_eq!(snapshot.phase, GamePhase::Playing);
-        assert_eq!(snapshot.config, new_config);
+        assert_eq!(snapshot.config.width, new_config.width);
+        assert_eq!(snapshot.config.height, new_config.height);
+        assert_eq!(snapshot.config.mines, new_config.mines);
+        assert_eq!(
+            snapshot.config.seed, 0,
+            "private generation seed must be redacted"
+        );
         assert_eq!(snapshot.players.len(), 2);
         assert_eq!(snapshot.cells.len(), 12);
         assert_eq!(snapshot.remaining_safe, 10);
@@ -555,8 +616,10 @@ mod tests {
 
     #[test]
     fn config_rejects_impossible_and_oversized_boards() {
-        let mut config = GameConfig::default();
-        config.mines = 320;
+        let mut config = GameConfig {
+            mines: 320,
+            ..GameConfig::default()
+        };
         assert!(Match::new(config).is_err());
         config.width = 101;
         config.height = 100;

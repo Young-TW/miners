@@ -69,8 +69,12 @@ impl Board {
         self.finished
     }
 
-    pub fn config(&self) -> GameConfig {
-        self.config
+    pub fn public_config(&self) -> GameConfig {
+        let mut config = self.config;
+        // The generation seed is equivalent to the mine layout after the first click. Never put
+        // it in snapshots; otherwise a modified client could recreate the private board.
+        config.seed = 0;
+        config
     }
 
     pub fn apply(&mut self, action: Action, player: PlayerId) -> Result<BoardOutcome, RuleError> {
@@ -97,21 +101,31 @@ impl Board {
             }
             CellState::Revealed => return Ok(Self::empty_outcome()),
         }
+        let mut changed = vec![self.view(index)];
         if self.generated && self.all_mines_marked() {
             self.finished = true;
+            // The phase change makes every correct flag's mine visible. Include all of them in
+            // this delta so incremental clients match a later full snapshot exactly.
+            changed = self
+                .cells
+                .iter()
+                .enumerate()
+                .filter(|(_, cell)| cell.mine && cell.state == CellState::Flagged)
+                .map(|(index, _)| self.view(index as u32))
+                .collect();
         }
         Ok(BoardOutcome {
-            cells: vec![self.view(index)],
+            cells: changed,
             ..Self::empty_outcome()
         })
     }
 
     fn reveal(&mut self, index: u32, player: PlayerId) -> Result<BoardOutcome, RuleError> {
         self.checked(index)?;
-        self.ensure_generated(index);
         if self.cells[index as usize].state == CellState::Flagged {
             return Err(RuleError::CellFlagged);
         }
+        self.ensure_generated(index);
 
         let starts = if self.cells[index as usize].state == CellState::Revealed {
             self.chord_starts(index)
@@ -160,11 +174,18 @@ impl Board {
         if self.remaining_safe == 0 || self.all_mines_marked() {
             self.finished = true;
             for index in 0..self.cells.len() {
-                let was_hidden = self.cells[index].state != CellState::Revealed;
-                if self.cells[index].mine && was_hidden {
-                    let player = self.cells[index].player;
+                if !self.cells[index].mine {
+                    continue;
+                }
+                let was_hidden = self.cells[index].state == CellState::Hidden;
+                let was_flagged = self.cells[index].state == CellState::Flagged;
+                if was_hidden {
                     self.cells[index].state = CellState::Revealed;
-                    self.cells[index].player = player;
+                    self.cells[index].player = None;
+                }
+                if was_hidden || was_flagged {
+                    // Correct flags stay flagged for bonus scoring. Their mine bit becomes
+                    // public now, and is therefore part of this authoritative delta.
                     changed.push(self.view(index as u32));
                 }
             }
@@ -335,6 +356,18 @@ mod tests {
             assert!(outcome.safe_revealed >= 9);
             assert_eq!(board.remaining_safe, 75 - outcome.safe_revealed);
         }
+    }
+
+    #[test]
+    fn rejected_flag_reveal_does_not_generate_the_board_early() {
+        let mut board = Board::new(config(5, 5, 3, 19)).unwrap();
+        board.flag(0, 1).unwrap();
+        assert_eq!(board.reveal(0, 1).unwrap_err(), RuleError::CellFlagged);
+        assert!(!board.generated);
+        board.flag(0, 1).unwrap();
+        board.reveal(12, 1).unwrap();
+        assert!(board.generated);
+        assert!(!board.is_mine(12).unwrap());
     }
 
     #[test]

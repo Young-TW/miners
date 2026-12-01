@@ -17,11 +17,11 @@
           ];
           buildInputs = with pkgs; [
             libGL libxkbcommon wayland
-            xorg.libX11 xorg.libXcursor xorg.libXi xorg.libXrandr xorg.libxcb
+            libx11 libxcursor libxi libxrandr libxcb
           ];
           LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath (with pkgs; [
             libGL libxkbcommon wayland
-            xorg.libX11 xorg.libXcursor xorg.libXi xorg.libXrandr xorg.libxcb
+            libx11 libxcursor libxi libxrandr libxcb
           ]);
           CARGO_HOME = ".cache/cargo";
         };

@@ -78,7 +78,14 @@ impl Rooms {
         })
     }
 
-    fn create_room(self: &Arc<Self>, config: GameConfig) -> Result<mpsc::Sender<Command>, String> {
+    fn create_room(
+        self: &Arc<Self>,
+        mut config: GameConfig,
+    ) -> Result<mpsc::Sender<Command>, String> {
+        config.validate().map_err(|error| error.to_string())?;
+        // A host may choose an entropy seed for a themed/reproducible request, but nobody—not
+        // even the host—can predict the actual private layout without the server-only salt.
+        config.seed ^= OsRng.gen::<u64>();
         let game = Match::new(config).map_err(|error| error.to_string())?;
         let mut entries = self.entries.lock().expect("room registry poisoned");
         for _ in 0..100 {
