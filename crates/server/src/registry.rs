@@ -22,6 +22,7 @@ pub(crate) struct Attachment {
     pub commands: mpsc::Sender<Command>,
     pub incoming: mpsc::Receiver<ServerMessage>,
     pub welcome: ServerMessage,
+    pub shutdown: oneshot::Receiver<()>,
 }
 
 #[derive(Default)]
@@ -36,6 +37,7 @@ impl Rooms {
         connection: u64,
     ) -> Result<Attachment, String> {
         let (outbound, incoming) = mpsc::channel(OUTBOUND_CAPACITY);
+        let (shutdown, shutdown_signal) = oneshot::channel();
         let (commands, connect) = match connect {
             Connect::Create {
                 player_name,
@@ -64,6 +66,7 @@ impl Rooms {
                 connect,
                 connection,
                 outbound,
+                shutdown,
                 reply,
             })
             .await
@@ -75,6 +78,7 @@ impl Rooms {
             commands,
             incoming,
             welcome,
+            shutdown: shutdown_signal,
         })
     }
 

@@ -402,6 +402,49 @@ async fn disconnected_player_reconnects_with_session_and_keeps_player_id() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn valid_session_replaces_half_open_connection_and_closes_the_old_socket() {
+    let server = start_server().await;
+    let mut original = connect_client(
+        server.address,
+        Connect::Create {
+            player_name: "Player".into(),
+            config: test_config(),
+        },
+    )
+    .await;
+
+    let mut replacement = connect_client(
+        server.address,
+        Connect::Join {
+            room: original.room.clone(),
+            player_name: "Player".into(),
+            session: Some(original.session),
+        },
+    )
+    .await;
+    assert_eq!(replacement.player, original.player);
+    assert_eq!(replacement.session, original.session);
+
+    send(&mut replacement.stream, &ClientMessage::Ping { nonce: 404 }).await;
+    wait_for(&mut replacement, "replacement connection Pong", |message| {
+        matches!(message, ServerMessage::Pong { nonce: 404 })
+    })
+    .await;
+    timeout(IO_TIMEOUT, async {
+        loop {
+            if read_frame_async::<ServerMessage, _>(&mut original.stream)
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("old half-open socket was not closed after reconnect");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn protocol_version_mismatch_receives_error() {
     let server = start_server().await;
     let mut stream = open_stream(server.address).await;

@@ -7,6 +7,7 @@ pub type TeamId = u16;
 pub const DEFAULT_WIDTH: u16 = 20;
 pub const DEFAULT_HEIGHT: u16 = 16;
 pub const DEFAULT_MINES: u32 = 50;
+pub const MAX_BOARD_SIDE: u16 = 100;
 pub const MAX_CELLS: usize = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +39,11 @@ impl GameConfig {
             return Err(RuleError::InvalidConfig(
                 "width and height must both be at least 2".into(),
             ));
+        }
+        if self.width > MAX_BOARD_SIDE || self.height > MAX_BOARD_SIDE {
+            return Err(RuleError::InvalidConfig(format!(
+                "width and height cannot exceed {MAX_BOARD_SIDE}"
+            )));
         }
         let area = self.area().ok_or_else(|| {
             RuleError::InvalidConfig("board dimensions overflow the address space".into())

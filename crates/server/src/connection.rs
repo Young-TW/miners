@@ -43,6 +43,7 @@ pub async fn serve(stream: TcpStream, rooms: Arc<Rooms>, connection: u64) {
         commands,
         incoming,
         welcome,
+        mut shutdown,
     } = match rooms.attach(hello, connection).await {
         Ok(attachment) => attachment,
         Err(message) => {
@@ -74,24 +75,34 @@ pub async fn serve(stream: TcpStream, rooms: Arc<Rooms>, connection: u64) {
         player,
         connection,
     ));
-    while let Ok(message) = read_frame_async::<ClientMessage, _>(&mut read).await {
-        if commands
-            .send(Command::Packet {
-                player,
-                connection,
-                message,
-            })
-            .await
-            .is_err()
-        {
-            break;
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut shutdown => break,
+            message = read_frame_async::<ClientMessage, _>(&mut read) => {
+                let Ok(message) = message else { break; };
+                if commands
+                    .send(Command::Packet {
+                        player,
+                        connection,
+                        message,
+                    })
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
         }
     }
     let _ = commands
         .send(Command::Disconnect { player, connection })
         .await;
     drop(commands);
-    let _ = timeout(HANDSHAKE_TIMEOUT, writer).await;
+    // The peer is gone or this connection was explicitly superseded/pruned. Cancel the writer
+    // too, so a blocked socket write cannot leave a detached task holding the old socket open.
+    writer.abort();
+    let _ = writer.await;
 }
 
 async fn write_messages(

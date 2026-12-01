@@ -4,7 +4,9 @@ use eframe::{
     egui::{self, Color32, RichText},
     CreationContext,
 };
-use miners_core::{GameConfig, GamePhase, Player, DEFAULT_HEIGHT, DEFAULT_MINES, DEFAULT_WIDTH};
+use miners_core::{
+    GameConfig, GamePhase, Player, DEFAULT_HEIGHT, DEFAULT_MINES, DEFAULT_WIDTH, MAX_BOARD_SIDE,
+};
 use miners_protocol::{ClientMessage, Connect};
 
 use crate::{
@@ -120,6 +122,9 @@ impl MinersApp {
                 }
             }
         }
+        for message in self.state.poll(now).outbound {
+            self.dispatch(message);
+        }
         if self.state.online && now.saturating_duration_since(self.last_ping) >= PING_INTERVAL {
             self.last_ping = now;
             let ping = self.state.begin_ping(now);
@@ -233,9 +238,9 @@ impl MinersApp {
     fn config_controls(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label("Width");
-            ui.add(egui::DragValue::new(&mut self.width).range(2..=100));
+            ui.add(egui::DragValue::new(&mut self.width).range(2..=MAX_BOARD_SIDE));
             ui.label("Height");
-            ui.add(egui::DragValue::new(&mut self.height).range(2..=100));
+            ui.add(egui::DragValue::new(&mut self.height).range(2..=MAX_BOARD_SIDE));
         });
         let maximum = (usize::from(self.width) * usize::from(self.height))
             .saturating_sub(1)

@@ -16,6 +16,7 @@ pub(crate) const OUTBOUND_CAPACITY: usize = 256;
 struct Connection {
     id: u64,
     outbound: mpsc::Sender<ServerMessage>,
+    shutdown: oneshot::Sender<()>,
 }
 
 pub(crate) enum Command {
@@ -23,6 +24,7 @@ pub(crate) enum Command {
         connect: Connect,
         connection: u64,
         outbound: mpsc::Sender<ServerMessage>,
+        shutdown: oneshot::Sender<()>,
         reply: oneshot::Sender<Result<ServerMessage, String>>,
     },
     Packet {
@@ -76,8 +78,8 @@ impl Room {
                 command = commands.recv() => {
                     let Some(command) = command else { break; };
                     match command {
-                        Command::Connect { connect, connection, outbound, reply } => {
-                            let result = self.connect(connect, connection, outbound);
+                        Command::Connect { connect, connection, outbound, shutdown, reply } => {
+                            let result = self.connect(connect, connection, outbound, shutdown);
                             let _ = reply.send(result);
                         }
                         Command::Packet { player, connection, message } => {
@@ -106,6 +108,7 @@ impl Room {
         connect: Connect,
         connection_id: u64,
         outbound: mpsc::Sender<ServerMessage>,
+        shutdown: oneshot::Sender<()>,
     ) -> Result<ServerMessage, String> {
         let Connect::Join {
             player_name,
@@ -122,9 +125,6 @@ impl Room {
                 .get(&token)
                 .copied()
                 .ok_or("reconnect session is invalid or expired")?;
-            if self.connections.contains_key(&player) {
-                return Err("player is already connected".into());
-            }
             self.game
                 .set_player_connected(player, true)
                 .map_err(|error| error.to_string())?;
@@ -160,13 +160,18 @@ impl Room {
             (player, token)
         };
 
-        self.connections.insert(
+        if let Some(previous) = self.connections.insert(
             player,
             Connection {
                 id: connection_id,
                 outbound,
+                shutdown,
             },
-        );
+        ) {
+            // A valid session atomically replaces even a half-open socket. Its delayed packets
+            // and Disconnect are ignored because they carry the superseded connection id.
+            let _ = previous.shutdown.send(());
+        }
         if self.host == 0 || !self.connections.contains_key(&self.host) {
             self.host = player;
         }
@@ -293,12 +298,25 @@ impl Room {
         if self.connections.get(&player).map(|entry| entry.id) != Some(connection) {
             return;
         }
-        self.connections.remove(&player);
-        let _ = self.game.set_player_connected(player, false);
-        self.elect_host();
+        self.prune_connections(&[player]);
         if !self.connections.is_empty() {
             self.broadcast_roster();
         }
+    }
+
+    fn prune_connections(&mut self, players: &[PlayerId]) {
+        let mut removed = Vec::with_capacity(players.len());
+        for &player in players {
+            if let Some(connection) = self.connections.remove(&player) {
+                let _ = connection.shutdown.send(());
+                removed.push(player);
+            }
+        }
+        if removed.is_empty() {
+            return;
+        }
+        let _ = self.game.set_players_connected(&removed, false);
+        self.elect_host();
     }
 
     fn elect_host(&mut self) {
@@ -358,11 +376,7 @@ impl Room {
             }
             // Every iteration disconnects at least one peer. A replacement roster is sent after
             // pruning so a slow socket cannot leave stale presence data on the other clients.
-            for player in lagged {
-                self.connections.remove(&player);
-                let _ = self.game.set_player_connected(player, false);
-            }
-            self.elect_host();
+            self.prune_connections(&lagged);
             if self.connections.is_empty() {
                 break;
             }
@@ -370,9 +384,16 @@ impl Room {
         }
     }
 
-    fn send(&self, player: PlayerId, message: ServerMessage) {
-        if let Some(connection) = self.connections.get(&player) {
-            let _ = connection.outbound.try_send(message);
+    fn send(&mut self, player: PlayerId, message: ServerMessage) {
+        let failed = self
+            .connections
+            .get(&player)
+            .is_some_and(|connection| connection.outbound.try_send(message).is_err());
+        if failed {
+            self.prune_connections(&[player]);
+            if !self.connections.is_empty() {
+                self.broadcast_roster();
+            }
         }
     }
 
@@ -383,5 +404,128 @@ impl Room {
                 return token;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use miners_core::GameConfig;
+
+    use super::*;
+
+    fn room() -> Room {
+        let game = Match::new(GameConfig {
+            width: 8,
+            height: 8,
+            mines: 8,
+            seed: 1,
+        })
+        .unwrap();
+        Room::new("ABC234".into(), game, Arc::new(Rooms::default()), 1)
+    }
+
+    fn join(
+        room: &mut Room,
+        name: &str,
+        connection: u64,
+    ) -> (PlayerId, mpsc::Receiver<ServerMessage>) {
+        let (outbound, incoming) = mpsc::channel(OUTBOUND_CAPACITY);
+        let (shutdown, _shutdown_signal) = oneshot::channel();
+        let welcome = room
+            .connect(
+                Connect::Join {
+                    room: room.code.clone(),
+                    player_name: name.into(),
+                    session: None,
+                },
+                connection,
+                outbound,
+                shutdown,
+            )
+            .unwrap();
+        let ServerMessage::Welcome { player, .. } = welcome else {
+            panic!("expected Welcome");
+        };
+        (player, incoming)
+    }
+
+    fn drain(receiver: &mut mpsc::Receiver<ServerMessage>) {
+        while receiver.try_recv().is_ok() {}
+    }
+
+    fn fill(room: &Room, player: PlayerId) {
+        let outbound = room.connections[&player].outbound.clone();
+        while outbound.try_send(ServerMessage::Pong { nonce: 0 }).is_ok() {}
+    }
+
+    #[test]
+    fn failed_targeted_send_prunes_peer_and_publishes_disconnect() {
+        let mut room = room();
+        let (host, mut host_incoming) = join(&mut room, "Host", 1);
+        let (guest, mut guest_incoming) = join(&mut room, "Guest", 2);
+        drain(&mut host_incoming);
+        drain(&mut guest_incoming);
+        fill(&room, host);
+        let previous = room.game.revision();
+
+        room.packet(host, 1, ClientMessage::Resync);
+
+        assert!(!room.connections.contains_key(&host));
+        assert_eq!(room.host, guest);
+        let message = guest_incoming.try_recv().unwrap();
+        let ServerMessage::Roster {
+            revision,
+            host: new_host,
+            players,
+            ..
+        } = message
+        else {
+            panic!("expected disconnect Roster, got {message:?}");
+        };
+        assert_eq!(revision, previous + 1);
+        assert_eq!(new_host, guest);
+        assert!(
+            !players
+                .iter()
+                .find(|player| player.id == host)
+                .unwrap()
+                .connected
+        );
+    }
+
+    #[test]
+    fn pruning_multiple_peers_is_one_atomic_roster_revision() {
+        let mut room = room();
+        let (healthy, mut healthy_incoming) = join(&mut room, "Healthy", 1);
+        let (slow_a, mut slow_a_incoming) = join(&mut room, "Slow A", 2);
+        let (slow_b, mut slow_b_incoming) = join(&mut room, "Slow B", 3);
+        drain(&mut healthy_incoming);
+        drain(&mut slow_a_incoming);
+        drain(&mut slow_b_incoming);
+        fill(&room, slow_a);
+        fill(&room, slow_b);
+        let previous = room.game.revision();
+
+        room.broadcast(ServerMessage::Pong { nonce: 9 });
+
+        assert!(matches!(
+            healthy_incoming.try_recv().unwrap(),
+            ServerMessage::Pong { nonce: 9 }
+        ));
+        let message = healthy_incoming.try_recv().unwrap();
+        let ServerMessage::Roster {
+            revision, players, ..
+        } = message
+        else {
+            panic!("expected Roster, got {message:?}");
+        };
+        assert_eq!(revision, previous + 1);
+        assert!(room.connections.contains_key(&healthy));
+        assert!(!room.connections.contains_key(&slow_a));
+        assert!(!room.connections.contains_key(&slow_b));
+        assert!(players
+            .iter()
+            .filter(|player| !player.connected)
+            .all(|player| player.id == slow_a || player.id == slow_b));
     }
 }

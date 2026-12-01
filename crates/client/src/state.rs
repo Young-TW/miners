@@ -7,6 +7,7 @@ use miners_core::{Action, MatchUpdate, PlayerId, RoomSnapshot, TeamScore};
 use miners_protocol::{ClientMessage, ServerMessage};
 
 const MAX_PENDING_ACTIONS: usize = 64;
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 pub struct PendingAction {
@@ -33,7 +34,7 @@ pub struct ClientState {
     pub action_rtt: Option<Duration>,
     next_request: u64,
     pings: BTreeMap<u64, Instant>,
-    awaiting_snapshot: bool,
+    awaiting_snapshot: Option<Instant>,
 }
 
 impl Default for ClientState {
@@ -50,7 +51,7 @@ impl Default for ClientState {
             action_rtt: None,
             next_request: 1,
             pings: BTreeMap::new(),
-            awaiting_snapshot: false,
+            awaiting_snapshot: None,
         }
     }
 }
@@ -85,7 +86,7 @@ impl ClientState {
                 teams,
             } => {
                 self.host = host;
-                if self.should_apply(revision, &mut effects) {
+                if self.should_apply(revision, now, &mut effects) {
                     if let Some(snapshot) = &mut self.snapshot {
                         snapshot.players = players;
                         snapshot.teams = teams;
@@ -93,7 +94,7 @@ impl ClientState {
                     }
                 }
             }
-            ServerMessage::Update(update) => self.apply_update(update, &mut effects),
+            ServerMessage::Update(update) => self.apply_update(update, now, &mut effects),
             ServerMessage::ActionAck {
                 request_id,
                 revision: _,
@@ -154,15 +155,32 @@ impl ClientState {
         ClientMessage::Ping { nonce }
     }
 
+    pub fn poll(&mut self, now: Instant) -> Effects {
+        let mut effects = Effects::default();
+        if self
+            .awaiting_snapshot
+            .is_some_and(|started| now.saturating_duration_since(started) >= SNAPSHOT_TIMEOUT)
+        {
+            self.awaiting_snapshot = None;
+            self.status = "Snapshot request timed out; retrying".into();
+            self.request_snapshot(now, &mut effects);
+        }
+        effects
+    }
+
     pub fn cancel(&mut self, message: &ClientMessage) {
-        if let ClientMessage::Action { request_id, .. } = message {
-            self.pending.remove(request_id);
+        match message {
+            ClientMessage::Action { request_id, .. } => {
+                self.pending.remove(request_id);
+            }
+            ClientMessage::Resync => self.awaiting_snapshot = None,
+            _ => {}
         }
     }
 
     pub fn mark_disconnected(&mut self, message: String) {
         self.online = false;
-        self.awaiting_snapshot = false;
+        self.awaiting_snapshot = None;
         self.pending.clear();
         self.pings.clear();
         self.status = message;
@@ -176,8 +194,8 @@ impl ClientState {
         self.online && self.player != 0 && self.player == self.host
     }
 
-    fn apply_update(&mut self, update: MatchUpdate, effects: &mut Effects) {
-        if !self.should_apply(update.revision, effects) {
+    fn apply_update(&mut self, update: MatchUpdate, now: Instant, effects: &mut Effects) {
+        if !self.should_apply(update.revision, now, effects) {
             return;
         }
         let Some(snapshot) = &mut self.snapshot else {
@@ -189,7 +207,7 @@ impl ClientState {
             .any(|cell| cell.index as usize >= snapshot.cells.len())
         {
             self.status = "Server sent an invalid cell index; requesting a snapshot".into();
-            self.request_snapshot(effects);
+            self.request_snapshot(now, effects);
             return;
         }
         for cell in update.cells {
@@ -205,31 +223,31 @@ impl ClientState {
         snapshot.revision = update.revision;
     }
 
-    fn should_apply(&mut self, revision: u64, effects: &mut Effects) -> bool {
+    fn should_apply(&mut self, revision: u64, now: Instant, effects: &mut Effects) -> bool {
         let Some(current) = self.snapshot.as_ref().map(|snapshot| snapshot.revision) else {
             return false;
         };
-        if self.awaiting_snapshot || revision <= current {
+        if self.awaiting_snapshot.is_some() || revision <= current {
             return false;
         }
         if revision != current + 1 {
             self.status =
                 format!("Revision gap ({current} -> {revision}); requesting a full snapshot");
-            self.request_snapshot(effects);
+            self.request_snapshot(now, effects);
             return false;
         }
         true
     }
 
-    fn request_snapshot(&mut self, effects: &mut Effects) {
-        if !self.awaiting_snapshot {
-            self.awaiting_snapshot = true;
+    fn request_snapshot(&mut self, now: Instant, effects: &mut Effects) {
+        if self.awaiting_snapshot.is_none() {
+            self.awaiting_snapshot = Some(now);
             effects.outbound.push(ClientMessage::Resync);
         }
     }
 
     fn replace_snapshot(&mut self, snapshot: RoomSnapshot) {
-        self.awaiting_snapshot = false;
+        self.awaiting_snapshot = None;
         self.pending.clear();
         self.snapshot = Some(snapshot);
     }
@@ -314,6 +332,42 @@ mod tests {
         let before = state.snapshot.clone();
         let effects = state.apply(ServerMessage::Update(update), Instant::now());
         assert_eq!(effects.outbound, vec![ClientMessage::Resync]);
+        assert_eq!(state.snapshot, before);
+    }
+
+    #[test]
+    fn cancelled_resync_can_be_requested_again_on_the_next_gap() {
+        let mut game = playing_match();
+        let mut state = state(&game);
+        let mut update = game.apply(1, Action::Reveal { index: 0 }).unwrap();
+        update.revision += 1;
+
+        let effects = state.apply(ServerMessage::Update(update.clone()), Instant::now());
+        assert_eq!(effects.outbound, vec![ClientMessage::Resync]);
+        state.cancel(&ClientMessage::Resync);
+
+        let retry = state.apply(ServerMessage::Update(update), Instant::now());
+        assert_eq!(retry.outbound, vec![ClientMessage::Resync]);
+    }
+
+    #[test]
+    fn missing_snapshot_retries_after_a_timeout_while_updates_are_held() {
+        let mut game = playing_match();
+        let mut state = state(&game);
+        let mut update = game.apply(1, Action::Reveal { index: 0 }).unwrap();
+        update.revision += 1;
+        let now = Instant::now();
+        let before = state.snapshot.clone();
+        assert_eq!(
+            state.apply(ServerMessage::Update(update), now).outbound,
+            vec![ClientMessage::Resync]
+        );
+
+        assert!(state.poll(now + Duration::from_secs(1)).outbound.is_empty());
+        assert_eq!(
+            state.poll(now + SNAPSHOT_TIMEOUT).outbound,
+            vec![ClientMessage::Resync]
+        );
         assert_eq!(state.snapshot, before);
     }
 

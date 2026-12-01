@@ -22,7 +22,7 @@
 | `Start` | host 從 Lobby 開局，全體收完整 `State` |
 | `Restart { config }` | host 在 Finished 後沿用原分隊開新局；Server 加 secret salt |
 | `Action { request_id, action }` | `Reveal` 或 `Flag`，index 從 0 起、row-major |
-| `Resync` | 要求當前完整 sanitized snapshot |
+| `Resync` | 要求當前完整 sanitized snapshot；client 等待逾時會重送 |
 | `Ping { nonce }` | 量測 RTT，Server 原樣回傳 |
 
 `request_id` 由客戶端在單一連線中分配，可用於取消 pending UI 與配對錯誤／ACK；棋盤真實排序仍由 actor 收到命令的次序決定，不能靠 request id 改變公平性。

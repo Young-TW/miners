@@ -95,16 +95,32 @@ impl Match {
         id: PlayerId,
         connected: bool,
     ) -> Result<bool, RuleError> {
-        let player = self
-            .players
-            .get_mut(&id)
-            .ok_or(RuleError::UnknownPlayer(id))?;
-        if player.connected == connected {
-            return Ok(false);
+        self.set_players_connected(&[id], connected)
+    }
+
+    /// Applies a presence batch as one atomic roster revision.
+    pub fn set_players_connected(
+        &mut self,
+        ids: &[PlayerId],
+        connected: bool,
+    ) -> Result<bool, RuleError> {
+        for &id in ids {
+            if !self.players.contains_key(&id) {
+                return Err(RuleError::UnknownPlayer(id));
+            }
         }
-        player.connected = connected;
-        self.bump_revision();
-        Ok(true)
+        let mut changed = false;
+        for &id in ids {
+            let player = self.players.get_mut(&id).expect("validated player");
+            if player.connected != connected {
+                player.connected = connected;
+                changed = true;
+            }
+        }
+        if changed {
+            self.bump_revision();
+        }
+        Ok(changed)
     }
 
     pub fn set_team(&mut self, player: PlayerId, team: TeamId) -> Result<(), RuleError> {
@@ -566,6 +582,26 @@ mod tests {
     }
 
     #[test]
+    fn presence_batch_is_atomic_and_validates_every_player_first() {
+        let mut game = game();
+        game.add_player(1, "Alice", 1).unwrap();
+        game.add_player(2, "Bob", 1).unwrap();
+        game.start().unwrap();
+        let initial = game.revision();
+
+        assert!(game.set_players_connected(&[1, 2], false).unwrap());
+        assert_eq!(game.revision(), initial + 1);
+        assert!(!game.set_players_connected(&[1, 2], false).unwrap());
+        assert_eq!(game.revision(), initial + 1);
+        assert_eq!(
+            game.set_players_connected(&[1, 999], true),
+            Err(RuleError::UnknownPlayer(999))
+        );
+        assert_eq!(game.revision(), initial + 1);
+        assert!(game.roster().0.iter().all(|player| !player.connected));
+    }
+
+    #[test]
     fn restart_preserves_arbitrary_teams_and_resets_scores_and_board() {
         // Use a 2x2 one-mine board to reach a natural Finished state.
         let mut finished = Match::new(GameConfig {
@@ -625,5 +661,25 @@ mod tests {
         config.height = 100;
         config.mines = 10;
         assert!(Match::new(config).is_err());
+    }
+
+    #[test]
+    fn config_rejects_each_oversized_dimension_even_when_area_fits() {
+        for config in [
+            GameConfig {
+                width: 101,
+                height: 2,
+                mines: 1,
+                seed: 1,
+            },
+            GameConfig {
+                width: 2,
+                height: 101,
+                mines: 1,
+                seed: 1,
+            },
+        ] {
+            assert!(Match::new(config).is_err(), "accepted {config:?}");
+        }
     }
 }

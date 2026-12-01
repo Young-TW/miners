@@ -53,7 +53,8 @@ Client A             Network              Room actor             Client B
 - 房間每次有效 roster、棋盤或計分變更，revision 恰好加一。
 - `Welcome` 與 `State` 帶完整 sanitized `RoomSnapshot`。
 - `Update` 帶原子棋盤差量與受影響隊伍分數；`Roster` 只帶玩家／隊伍資料。
-- 客戶端對 `current + 1` 以外的較新 revision 發出**一次** `Resync`，等待完整快照期間不套用零散差量。
+- 客戶端對 `current + 1` 以外的較新 revision 發出**一次** `Resync`，等待完整快照期間不套用零散差量。本機送出失敗會立即解除 single-flight；已送出但未收到快照時，2 秒後重送。
+- 同一批剪除多個慢連線是一個原子 roster 變更，只增加一次 revision，避免健康客戶端承擔人為 gap。
 - ≤ current 的封包視為重複／陳舊，忽略其狀態內容。host 位址資訊仍可更新。
 - 開始新局與重新整理都以完整 `State` 重設差量基準。
 
@@ -65,7 +66,7 @@ Client A             Network              Room actor             Client B
 - GUI thread 不做 DNS、connect、read 或 write；網路分為專用 reader／writer threads。
 - 封包進入 GUI event queue 時立即 `egui::Context::request_repaint`，不等 500 ms 保活重繪。
 - Server accept/per-connection I/O 分離；房間 actor 不 await socket。
-- 每個 server outbound queue 是 256 messages。`try_send` 失敗即剪除慢連線，由該客戶端重連取完整快照。
+- 每個 server outbound queue 是 256 messages。廣播與單目標 `State`／ACK／Error／Pong 的 `try_send` 失敗都會立即剪除慢連線並通知其他玩家，不會在房間 actor 上等候 socket。
 - Client GUI 的 outbound queue 也有界； pending action 限制 64 且同格去重。
 - 棋盤用單一 egui canvas 與 grid lines，不建立一個 widget per hidden cell。
 - Release 啟用 thin LTO、單 codegen unit，保留正確性同時優化 runtime throughput。
@@ -83,6 +84,6 @@ Client A             Network              Room actor             Client B
 
 - 建立時分配不含 `0/1/I/O` 的 6 字元房碼。
 - Registry `Mutex` 只用於短查找／插入／刪除，不跨越遊戲或 socket await。
-- 隨機 64-bit session token 對應玩家身分；舊連線 id 不能操作已重連的新連線身分。
+- 隨機 64-bit session token 對應玩家身分；有效 token 會原子取代舊連線，即使舊 TCP 仍 half-open，也會通知並關閉舊 I/O。延遲送達的舊封包與 Disconnect 因 connection id 已過期而被忽略。
 - 主辦者斷線時轉移給任一仍連線玩家。
 - 全部離線後保留 30 秒；超時才從 registry 刪除。記憶體狀態不持久化。
