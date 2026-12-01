@@ -1,0 +1,17 @@
+[package]
+name = "miners-server"
+description = "Low-latency authoritative multiplayer server for Miners"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+miners-core.workspace = true
+miners-protocol = { workspace = true, features = ["async"] }
+rand.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+miners-protocol = { workspace = true, features = ["async"] }
