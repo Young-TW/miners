@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use miners_protocol::{
-    read_frame_async, write_frame_async, ClientMessage, ServerMessage, PROTOCOL_VERSION,
+    decode, read_frame_async, read_payload_async, write_frame_async, ClientMessage, ServerMessage,
+    PROTOCOL_VERSION,
 };
 use tokio::{
     net::{tcp::OwnedWriteHalf, TcpStream},
@@ -17,26 +18,28 @@ use crate::{
 
 pub async fn serve(stream: TcpStream, rooms: Arc<Rooms>, connection: u64) {
     let (mut read, mut write) = stream.into_split();
-    let hello = match timeout(
-        HANDSHAKE_TIMEOUT,
-        read_frame_async::<ClientMessage, _>(&mut read),
-    )
-    .await
-    {
-        Ok(Ok(ClientMessage::Hello { version, connect })) if version == PROTOCOL_VERSION => connect,
-        Ok(Ok(ClientMessage::Hello { .. })) => {
-            send_initial_error(
-                &mut write,
-                format!("protocol mismatch; this server speaks version {PROTOCOL_VERSION}"),
-            )
-            .await;
+    let payload = match timeout(HANDSHAKE_TIMEOUT, read_payload_async(&mut read)).await {
+        Ok(Ok(payload)) => payload,
+        _ => return,
+    };
+    let decoded = decode::<ClientMessage>(&payload);
+    let hello = match decoded {
+        Ok(ClientMessage::Hello { version, connect }) if version == PROTOCOL_VERSION => connect,
+        Ok(ClientMessage::Hello { .. }) => {
+            send_protocol_mismatch(&mut write).await;
             return;
         }
-        Ok(Ok(_)) => {
+        Ok(_) => {
             send_initial_error(&mut write, "the first message must be Hello".into()).await;
             return;
         }
-        _ => return,
+        Err(_) if hello_version(&payload).is_some_and(|version| version != PROTOCOL_VERSION) => {
+            // Old Hello payloads can fail before version validation when GameConfig has a
+            // different schema. The enum tag and u16 version prefix are stable across versions.
+            send_protocol_mismatch(&mut write).await;
+            return;
+        }
+        Err(_) => return,
     };
 
     let Attachment {
@@ -112,6 +115,24 @@ pub async fn serve(stream: TcpStream, rooms: Arc<Rooms>, connection: u64) {
         writer.abort();
     }
     let _ = writer.await;
+}
+
+fn hello_version(payload: &[u8]) -> Option<u16> {
+    let (&tag, remaining) = payload.split_first()?;
+    if tag != 0 {
+        return None;
+    }
+    postcard::take_from_bytes::<u16>(remaining)
+        .ok()
+        .map(|(version, _)| version)
+}
+
+async fn send_protocol_mismatch(write: &mut OwnedWriteHalf) {
+    send_initial_error(
+        write,
+        format!("protocol mismatch; this server speaks version {PROTOCOL_VERSION}"),
+    )
+    .await;
 }
 
 async fn write_messages(

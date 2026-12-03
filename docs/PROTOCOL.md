@@ -1,4 +1,4 @@
-# Miners wire protocol v1
+# Miners wire protocol v2
 
 ## Transport
 
@@ -7,7 +7,8 @@
 - Payload 使用 Rust `postcard` 對 serde 型別做 compact binary 編碼；整數採 varint，enum 不包含欄位名稱。
 - 空 frame 無效；最大 payload **4 MiB**。讀取長度後，先驗證上限才配置 buffer。
 - 解碼後若有 trailing bytes 視為 malformed frame 並關閉連線。
-- 第一個 client message 必須是 `Hello { version, connect }`；`version` 目前為 1。
+- 第一個 client message 必須是 `Hello { version, connect }`；`version` 目前為 2。v2 在 `GameConfig` 新增 mode 與 no-guess，並擴充 snapshot／update，因此與 v1 不相容。
+- Server 先讀取 bounded raw payload 再解 Hello；即使舊版 `GameConfig` 無法用新 schema 完整解碼，仍會從穩定的 Hello tag／u16 version prefix 辨識並回覆 protocol mismatch。
 
 同步 `read_frame` / `write_frame` 用於 GUI threads；非同步版本用於 Tokio server。兩者呼叫完全相同的 encode/decode 驗證。
 
@@ -27,6 +28,8 @@
 
 `request_id` 由客戶端在單一連線中分配，可用於取消 pending UI 與配對錯誤／ACK；棋盤真實排序仍由 actor 收到命令的次序決定，不能靠 request id 改變公平性。
 
+`GameConfig` 欄位依序為 `width, height, mines, seed, mode(Shared/Race), no_guess`。Seed 在 snapshot 一律為 0；client 在 Create／Restart 提供的值只作為 server entropy。
+
 ## Server messages
 
 | Variant | 內容 |
@@ -34,10 +37,19 @@
 | `Welcome` | 自己的 player id、host、session token、完整 snapshot |
 | `State` | 開局、新局、Resync 的完整 snapshot |
 | `Roster` | revision、host、players、teams；不含棋盤 |
-| `Update(MatchUpdate)` | 原子 cells diff、剩餘安全格、受影響比分、phase、winners |
+| `Update(MatchUpdate)` | 原子 cells diff、剩餘安全格、受影響比分、phase、winners、board_team、公開競速進度與排名 |
 | `ActionAck` | request id 與裁定後 revision；無效但合法的 no-op 也會 ACK |
 | `Pong` | 對應 Ping nonce |
 | `Error` | 可選 request id 與人類可讀錯誤 |
+
+## 競速的 player-specific 路由
+
+- `RoomSnapshot.race_teams` 是 `{ id, status(Racing/Completed/Exploded), remaining_safe }` 陣列，`ranking` 是公開隊伍順序；共享模式兩者皆為空。
+- `Welcome`、`State`、Resync 都由 `snapshot_for(player)` 產生，只包含玩家所屬隊伍的 cells 與自己的剩餘安全格。
+- `MatchUpdate.board_team=None` 是共享棋盤差量，向全員廣播相同內容；`Some(team)` 是競速操作者的私有差量。
+- 同一隊成員收到該 cells；其他隊的 cells 必為空，remaining_safe 則替換成接收者自己棋盤的數值。revision、公開隊伍分數、race_teams、ranking、phase 與 winners 都使用同一權威值。
+- 全部隊伍都會收到每個有效 revision，包含其他隊的公開進度更新；這是維持連續 revision 所必需，不代表對手可看見該隊棋盤。
+- 最終 ranking 先列依完成先後排序的隊伍，再列依爆雷時間由晚到早的隊伍。第一名完成者才會列入 winners。
 
 ## Snapshot 保密不變量
 

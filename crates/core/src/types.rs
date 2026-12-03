@@ -11,11 +11,21 @@ pub const MAX_BOARD_SIDE: u16 = 100;
 pub const MAX_CELLS: usize = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GameMode {
+    /// Every player works on one shared board; the highest score wins.
+    Shared,
+    /// Every occupied team has an independent board with the same mine layout.
+    Race,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameConfig {
     pub width: u16,
     pub height: u16,
     pub mines: u32,
     pub seed: u64,
+    pub mode: GameMode,
+    pub no_guess: bool,
 }
 
 impl Default for GameConfig {
@@ -25,6 +35,8 @@ impl Default for GameConfig {
             height: DEFAULT_HEIGHT,
             mines: DEFAULT_MINES,
             seed: 0x4d49_4e45_5253,
+            mode: GameMode::Shared,
+            no_guess: false,
         }
     }
 }
@@ -119,6 +131,20 @@ pub struct TeamScore {
     pub stats: TeamStats,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RaceStatus {
+    Racing,
+    Completed,
+    Exploded,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RaceTeam {
+    pub id: TeamId,
+    pub status: RaceStatus,
+    pub remaining_safe: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomSnapshot {
     pub room: String,
@@ -127,9 +153,16 @@ pub struct RoomSnapshot {
     pub config: GameConfig,
     pub players: Vec<Player>,
     pub teams: Vec<Team>,
+    /// Public cells for this player's team only. Other race boards are never serialized.
     pub cells: Vec<CellView>,
     pub remaining_safe: u32,
     pub winners: Vec<TeamId>,
+    /// Public race progress. Empty in shared-board mode.
+    pub race_teams: Vec<RaceTeam>,
+    /// Race order, including completed teams and provisional ordering of active teams.
+    /// Empty in shared-board mode; the final order is completed teams first, then latest
+    /// explosion first.
+    pub ranking: Vec<TeamId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,4 +197,8 @@ pub enum RuleError {
     OutOfBounds(u32),
     #[error("a flagged cell must be unflagged before it can be revealed")]
     CellFlagged,
+    #[error("this team's race board is already completed or exploded")]
+    TeamFinished,
+    #[error("no-guess generation failed after {0} deterministic attempts; change the seed or lower the mine density")]
+    NoGuessBoard(u32),
 }

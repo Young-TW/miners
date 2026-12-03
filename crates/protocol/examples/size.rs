@@ -7,6 +7,7 @@ fn main() {
         height: 16,
         mines: 50,
         seed: 7,
+        ..GameConfig::default()
     })
     .expect("valid config");
     game.add_team(1, "Red").expect("team");

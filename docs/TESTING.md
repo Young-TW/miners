@@ -31,6 +31,11 @@ cargo test --workspace --all-features --locked
 - 同分並列、重新開局保留 roster 並清分數與棋盤。
 - 非法尺寸／雷數、寬高各自超過 100（即使總格數合法）、snapshot codec roundtrip、私有 seed 遮除。
 - 批次 presence 變更只增加一次 revision，未知玩家不會造成部分更新。
+- 多個 no-guess seed 的生成結果可重現，且每張被接受的圖都由確定性數字／子集求解器實際解完；2×2 高雷密度的無解情境必須明確失敗且保持棋盤未生成。
+- 子集推理可推出基本數字規則無法直接推出的安全格。
+- 競速各隊地雷完全一致、起始公開格一致，隊友同盤而對手棋盤獨立；玩家專屬 snapshot 與私有差量路由不互洩 cells。
+- 四隊情境驗證先完成先排、爆雷者依時間由晚到早排列、最早爆雷最後；未完成隊伍仍繼續，淘汰隊不可再操作。
+- 競速再開局保留模式／分隊、重置分數與排名，重新建立同雷配置；no-guess 生成失敗前先準備新圖，避免切壞舊回合。
 
 ### Protocol
 
@@ -47,11 +52,15 @@ cargo test --workspace --all-features --locked
 - Client 送出 Ping 後只關閉 TCP write half，仍能收到已排隊的 Pong，不會被誤當成主動剪除。
 - 單目標訊息 queue 已滿時會剪除慢連線、轉移 host 並通知健康玩家。
 - 同批剪除兩個慢連線只發出一個連續的 roster revision，不制造健康 client 的假 gap。
-- 錯誤 protocol version 收到明確 Error。
+- 錯誤 protocol version 收到明確 Error；實際 v1 Create schema 即使無法用 v2 完整解碼，也能收到 protocol mismatch。
+- 三個真實 TCP clients 驗證競速隊友取得相同私有 Flag delta，對手取得同 revision 但空 cells；正式 reconnect Welcome 恢復自己隊伍的已插旗棋盤。
+- 三隊真實 TCP 對局實際打出一個完成者與兩個不同先後爆雷者，驗證最終排名、winners、全體公開狀態，同時確認他隊操作差量始終不含私有 cells。
+- 不可能生成 no-guess 圖時 Start 回明確 Error，房間連線仍存活且可回應後續 Ping。
 
 ### GUI-independent client
 
 - Board／score delta 合併、stale/duplicate 忽略。
+- 對手競速 revision 只更新公開 race_teams／ranking，不碰自己棋盤 cells 或 remaining_safe。
 - revision gap 觸發 Resync 且不半套差量。
 - 本機 Resync 送出失敗會解除 single-flight，下一個 gap 可重試；等待 State 逾時也會主動重送。
 - pending 同格去重、Action RTT 與 Ping RTT。
@@ -70,6 +79,9 @@ cargo test --workspace --all-features --locked
 7. 結束回合後按 NEW ROUND，確認保留分隊、分數歸零、seed 仍不回傳。
 8. 將 cell size 調到最小並捲動 100×100 棋盤，確認右／下邊界點擊不會誤選格外座標。
 9. 以兩台實機走 LAN/IP，觀察 GUI 的 Ping／Action RTT。公網測試請走 VPN，不宣告未加密的公網部署為安全。
+10. 建立 Team race，開至少三個 GUI 分成三隊，確認起始格相同；隊友看得到彼此操作，對手只看到公開進度。分別完成與先後爆雷，確認最終名次與「越早爆雷越後」一致。
+11. 在競速中關閉再重連隊友，確認其恢復原隊私有棋盤；NEW ROUND 後再次確認相同地雷、共同中心與分數／排名重設。
+12. 啟用 No-guess boards 開局，確認顯示設定並完成一張全邏輯圖；再以高雷密度測試明確生成錯誤，確認沒有暗中改用一般隨機圖。
 
 ## 傳輸成本檢查
 
@@ -82,9 +94,9 @@ cargo run --release -p miners-protocol --example size
 | 訊息 | Bytes |
 | --- | ---: |
 | Flag action | 10 |
-| 單格 flag `Update` | 25 |
-| 20×16 Lobby snapshot（不含 `State` 包裝） | 1,835 |
-| 20×16 `State` | 1,837 |
+| 單格 flag `Update` | 28 |
+| 20×16 Lobby snapshot（不含 `State` 包裝） | 1,839 |
+| 20×16 `State` | 1,841 |
 
 ### Loopback action latency
 
@@ -95,4 +107,4 @@ cargo test --release -p miners-server --test network \
 
 此基準使用真實 Tokio server 與 TCP client，先暖機 16 次，再執行 256 次 flag／unflag。每次都必須收到恰好一個單格 `Update` 與對應 ACK，最後印出這段完整請求路徑的 mean、p50、p95。它不是 GUI render benchmark，也不代表 LAN／公網延遲；結果會依 CPU、負載、排程與作業系統改變，因此不設容易抖動的 wall-clock 通過門檻。日常 `cargo test` 會跳過此資訊型基準，正確性仍由上述不靠時間門檻的自動測試保證。
 
-本次開發機的 release loopback 驗證結果為 mean **126.4 µs**、p50 **121.6 µs**、p95 **159.9 µs**。這些數字只記錄該次本機執行，不是服務品質保證；不同環境請以上述命令重新測量。
+本次開發機的 release loopback 驗證結果為 mean **116.8 µs**、p50 **113.4 µs**、p95 **134.1 µs**。這些數字只記錄該次本機執行，不是服務品質保證；不同環境請以上述命令重新測量。

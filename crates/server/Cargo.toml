@@ -10,6 +10,7 @@ authors.workspace = true
 [dependencies]
 miners-core.workspace = true
 miners-protocol = { workspace = true, features = ["async"] }
+postcard.workspace = true
 rand.workspace = true
 tokio.workspace = true
 

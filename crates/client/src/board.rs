@@ -1,7 +1,7 @@
 use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, ScrollArea, Sense, Shape, Stroke, Ui, Vec2,
 };
-use miners_core::{Action, CellState, CellView, PlayerId, RoomSnapshot, TeamId};
+use miners_core::{Action, CellState, CellView, PlayerId, RaceStatus, RoomSnapshot, TeamId};
 
 use crate::state::ClientState;
 
@@ -25,6 +25,15 @@ pub fn show(
     let width = usize::from(snapshot.config.width);
     let height = usize::from(snapshot.config.height);
     let size = Vec2::new(width as f32 * cell_size, height as f32 * cell_size);
+    let local_team = snapshot
+        .players
+        .iter()
+        .find(|player| player.id == state.player)
+        .map(|player| player.team);
+    let team_finished = snapshot
+        .race_teams
+        .iter()
+        .any(|team| Some(team.id) == local_team && team.status != RaceStatus::Racing);
     let mut requested = None;
     ScrollArea::both()
         .id_salt("minefield-scroll")
@@ -76,6 +85,7 @@ pub fn show(
             let secondary = response.secondary_clicked();
             if (response.clicked() || secondary)
                 && snapshot.phase == miners_core::GamePhase::Playing
+                && !team_finished
             {
                 if let Some(position) = response.interact_pointer_pos() {
                     if let Some(index) = position_to_index(rect, position, cell_size, width, height)

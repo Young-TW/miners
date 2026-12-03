@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use miners_core::{GamePhase, Match, PlayerId};
+use miners_core::{GamePhase, Match, MatchUpdate, PlayerId};
 use miners_protocol::{ClientMessage, Connect, ServerMessage};
 use rand::{rngs::OsRng, Rng};
 use tokio::{
@@ -179,7 +179,7 @@ impl Room {
             player,
             host: self.host,
             session: token,
-            snapshot: self.game.snapshot(self.code.clone()),
+            snapshot: self.game.snapshot_for(self.code.clone(), player),
         };
         self.broadcast_roster();
         Ok(welcome)
@@ -266,7 +266,7 @@ impl Room {
                     .apply(player, action)
                     .map_err(|error| error.to_string())?;
                 if update.revision != previous {
-                    self.broadcast(ServerMessage::Update(update));
+                    self.broadcast_update(update);
                 }
                 self.send(
                     player,
@@ -282,7 +282,7 @@ impl Room {
                     player,
                     ServerMessage::State {
                         host: self.host,
-                        snapshot: self.game.snapshot(self.code.clone()),
+                        snapshot: self.game.snapshot_for(self.code.clone(), player),
                     },
                 );
                 Ok(())
@@ -342,10 +342,30 @@ impl Room {
     }
 
     fn broadcast_state(&mut self) {
-        self.broadcast(ServerMessage::State {
-            host: self.host,
-            snapshot: self.game.snapshot(self.code.clone()),
-        });
+        let players: Vec<PlayerId> = self.connections.keys().copied().collect();
+        for player in players {
+            self.send(
+                player,
+                ServerMessage::State {
+                    host: self.host,
+                    snapshot: self.game.snapshot_for(self.code.clone(), player),
+                },
+            );
+        }
+    }
+
+    fn broadcast_update(&mut self, update: MatchUpdate) {
+        if update.board_team.is_none() {
+            self.broadcast(ServerMessage::Update(update));
+            return;
+        }
+        let players: Vec<PlayerId> = self.connections.keys().copied().collect();
+        for player in players {
+            self.send(
+                player,
+                ServerMessage::Update(self.game.update_for(&update, player)),
+            );
+        }
     }
 
     fn broadcast_roster(&mut self) {
@@ -419,6 +439,7 @@ mod tests {
             height: 8,
             mines: 8,
             seed: 1,
+            ..GameConfig::default()
         })
         .unwrap();
         Room::new("ABC234".into(), game, Arc::new(Rooms::default()), 1)

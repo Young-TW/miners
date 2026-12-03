@@ -8,5 +8,5 @@ mod messages;
 
 pub use codec::{decode, encode, read_frame, write_frame, ProtocolError, MAX_FRAME_LEN};
 #[cfg(feature = "async")]
-pub use codec::{read_frame_async, write_frame_async};
+pub use codec::{read_frame_async, read_payload_async, write_frame_async};
 pub use messages::{ClientMessage, Connect, ServerMessage, PROTOCOL_VERSION};

@@ -2,11 +2,11 @@
 
 ## 設計目標
 
-1. **同一張棋盤、單一事實來源**：只有房間 actor 能改變棋盤與比分。
-2. **任何隊形都是資料，不是特殊模式**：FFA、`2v2`、`2v2v3` 共用同一套 `Player.team -> Team.id` 邏輯。
+1. **伺服器單一事實來源**：只有房間 actor 能改變共享／隊伍私有棋盤、比分與排名。
+2. **任何隊形都是資料**：FFA、`2v2`、`2v2v3` 共用同一套 `Player.team -> Team.id` 邏輯；競速一樣允許不對稱人數。
 3. **操作立即送、差量立即回**：不使用固定遊戲 tick，也不週期重送整張棋盤。
 4. **慢客戶端不能阻塞房間**：每個連線都有獨立 I/O task 與有界輸出 queue。
-5. **隱藏棋盤不可由同步資料重算**：私有棋盤與 seed 不離開核心／伺服器。
+5. **隱藏棋盤不可由同步資料重算**：私有棋盤與 seed 不離開核心／伺服器；競速玩家只拿自己隊伍的格子。
 
 ## Crate 邊界
 
@@ -25,7 +25,7 @@
                    └──────────────┘
 ```
 
-- `miners-core`：無 GUI、無 socket。`Board` 保有私有地雷，`Match` 處理 roster、隊伍、revision、勝負。
+- `miners-core`：無 GUI、無 socket。`Board` 保有私有地雷並驗證 no-guess 可解性；`Match` 處理 roster、每隊 `RaceBoard`、revision、完成／爆雷事件與排名。
 - `miners-protocol`：雙方共用的型別與 bounded frame codec，避免 wire format 各自漂移。
 - `miners-server`：短時間鎖住的房間 registry，加上每房間一個 actor。
 - `miners` / `miners_client`：egui 畫面、原生 socket reader/writer、client state machine。
@@ -51,8 +51,9 @@ Client A             Network              Room actor             Client B
 ## Revision 與恢復
 
 - 房間每次有效 roster、棋盤或計分變更，revision 恰好加一。
-- `Welcome` 與 `State` 帶完整 sanitized `RoomSnapshot`。
+- `Welcome` 與 `State` 帶完整 sanitized `RoomSnapshot`。競速模式透過 `snapshot_for(player)` 只選擇該玩家所屬隊伍的棋盤，因此重連與 Resync 也遵守相同隔離。
 - `Update` 帶原子棋盤差量與受影響隊伍分數；`Roster` 只帶玩家／隊伍資料。
+- 競速採**全域連續 revision**。某隊操作後，同隊成員收到 `board_team=該隊` 的 cells 差量；其他隊收到相同 revision、公開 `race_teams`／`ranking` 與自己棋盤的 `remaining_safe`，但 `cells=[]`。因此對手不會取得格子資訊，也不會因漏掉他隊私有差量而誤判 revision gap。
 - 客戶端對 `current + 1` 以外的較新 revision 發出**一次** `Resync`，等待完整快照期間不套用零散差量。本機送出失敗會立即解除 single-flight；已送出但未收到快照時，2 秒後重送。
 - 同一批剪除多個慢連線是一個原子 roster 變更，只增加一次 revision，避免健康客戶端承擔人為 gap。
 - ≤ current 的封包視為重複／陳舊，忽略其狀態內容。host 位址資訊仍可更新。
@@ -71,9 +72,19 @@ Client A             Network              Room actor             Client B
 - 棋盤用單一 egui canvas 與 grid lines，不建立一個 widget per hidden cell。
 - Release 啟用 thin LTO、單 codegen unit，保留正確性同時優化 runtime throughput。
 
+## 競速與 no-guess 規則
+
+- 競速開始時以有玩家的隊伍集合建立私有棋盤，空隊不會卡住整場比賽。
+- 一個 `Board` 先在共同中心生成並展開，然後 Clone 給所有參賽隊，因此地雷、數字與起始公開格完全一致。開局格不設玩家 owner，也不計入任何隊伍分數。
+- 隊友的操作傳入同一個 `RaceBoard`；不同隊的操作只改自己的副本。第一隊完成並不停止比賽。
+- 每次非爆雷完成依序加入 `completed`；每次第一次爆雷依序加入 `exploded`。該隊狀態立即凍結，後續操作回 `TeamFinished`。最後排名為 `completed + reverse(exploded)`；進行中的隊伍只在完成區與爆雷區之間作暫時進度排序。
+- 爆雷隊伍會看見自己的地雷，其他隊伍收不到這些 cells。全部參賽隊完成或爆雷才將 phase 改為 Finished；第一名完成者為 winners，全部爆雷則 winners 為空。
+- no-guess 在同一 deterministic seed 上最多產生 128 個候選配置。每個候選都在 fresh board 上展開首格，然後反覆套用：數字剩餘雷數為 0 ⇒ 周圍未知格安全；剩餘雷數等於未知格數 ⇒ 全是雷；以及兩個約束集合的 subset subtraction。任何邏輯推論出的 reveal 若踩雷會拒絕候選。
+- 只有證明可完成所有安全格或正確標記全部地雷的候選才會寫回權威棋盤。達到上限回 `NoGuessBoard(128)`，不 fallback 到一般隨機圖，也不在生成失敗時部分改掉舊回合。
+
 ## 棋盤與反資料洩漏
 
-- 第一次有效 reveal 才生成地雷。空間足夠時，第一格與相鄰格都安全；極高密度時至少第一格安全。
+- 共享模式第一次有效 reveal 才生成地雷。空間足夠時，第一格與相鄰格都安全；極高密度時至少第一格安全。競速共同中心開局使用同一套生成與安全規則。
 - `RoomSnapshot.cells` 只輸出公開狀態。Hidden／Flagged 且回合未結束時，`mine=false`，數字為 0。
 - 回合結束後才公開尚未揭示的地雷，且把這些格納入最後一個差量。
 - `RoomSnapshot.config.seed` 固定遮除成 0。

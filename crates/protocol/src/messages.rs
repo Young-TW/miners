@@ -1,7 +1,7 @@
 use miners_core::{Action, GameConfig, MatchUpdate, Player, PlayerId, RoomSnapshot, Team, TeamId};
 use serde::{Deserialize, Serialize};
 
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Connect {

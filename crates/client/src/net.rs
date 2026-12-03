@@ -20,7 +20,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Debug)]
 pub enum NetworkEvent {
-    Message(ServerMessage),
+    Message(Box<ServerMessage>),
     Disconnected(String),
 }
 
@@ -100,7 +100,7 @@ fn run_connection(
     }
     match read_frame::<ServerMessage, _>(&mut writer) {
         Ok(message @ ServerMessage::Welcome { .. }) => {
-            if !emit(&events, &repaint, NetworkEvent::Message(message)) {
+            if !emit(&events, &repaint, NetworkEvent::Message(Box::new(message))) {
                 return;
             }
         }
@@ -158,7 +158,7 @@ fn run_connection(
                     if !emit(
                         &reader_events,
                         &reader_repaint,
-                        NetworkEvent::Message(message),
+                        NetworkEvent::Message(Box::new(message)),
                     ) {
                         return;
                     }
@@ -240,6 +240,7 @@ mod tests {
                     height: 8,
                     mines: 8,
                     seed: 21,
+                    ..GameConfig::default()
                 },
             },
             || {},

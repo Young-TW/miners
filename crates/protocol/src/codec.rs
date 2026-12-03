@@ -90,16 +90,23 @@ pub async fn write_frame_async<T: Serialize, W: tokio::io::AsyncWrite + Unpin>(
 }
 
 #[cfg(feature = "async")]
-pub async fn read_frame_async<T: DeserializeOwned, R: tokio::io::AsyncRead + Unpin>(
+pub async fn read_payload_async<R: tokio::io::AsyncRead + Unpin>(
     reader: &mut R,
-) -> Result<T, ProtocolError> {
+) -> Result<Vec<u8>, ProtocolError> {
     use tokio::io::AsyncReadExt;
 
     let len = reader.read_u32_le().await? as usize;
     validate_len(len)?;
     let mut payload = vec![0; len];
     reader.read_exact(&mut payload).await?;
-    decode(&payload)
+    Ok(payload)
+}
+
+#[cfg(feature = "async")]
+pub async fn read_frame_async<T: DeserializeOwned, R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+) -> Result<T, ProtocolError> {
+    decode(&read_payload_async(reader).await?)
 }
 
 #[cfg(test)]

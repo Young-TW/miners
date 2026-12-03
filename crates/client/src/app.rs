@@ -5,7 +5,8 @@ use eframe::{
     CreationContext,
 };
 use miners_core::{
-    GameConfig, GamePhase, Player, DEFAULT_HEIGHT, DEFAULT_MINES, DEFAULT_WIDTH, MAX_BOARD_SIDE,
+    GameConfig, GameMode, GamePhase, Player, RaceStatus, DEFAULT_HEIGHT, DEFAULT_MINES,
+    DEFAULT_WIDTH, MAX_BOARD_SIDE,
 };
 use miners_protocol::{ClientMessage, Connect};
 
@@ -28,6 +29,8 @@ pub struct MinersApp {
     height: u16,
     mines: u32,
     seed: u64,
+    mode: GameMode,
+    no_guess: bool,
     cell_size: f32,
     flag_mode: bool,
     last_connect: Option<Connect>,
@@ -53,6 +56,8 @@ impl MinersApp {
             height: DEFAULT_HEIGHT,
             mines: DEFAULT_MINES,
             seed: 1,
+            mode: GameMode::Shared,
+            no_guess: false,
             cell_size: 30.0,
             flag_mode: false,
             last_connect: None,
@@ -102,7 +107,7 @@ impl MinersApp {
         for event in events {
             match event {
                 NetworkEvent::Message(message) => {
-                    let effects = self.state.apply(message, now);
+                    let effects = self.state.apply(*message, now);
                     if let Some((room, session)) = effects.joined {
                         self.room_code = room.clone();
                         self.last_connect = Some(Connect::Join {
@@ -251,6 +256,33 @@ impl MinersApp {
             ui.add(egui::DragValue::new(&mut self.mines).range(1..=maximum.max(1)));
             ui.label(format!("Maximum {} cells", 10_000));
         });
+        egui::ComboBox::from_id_salt("game-mode")
+            .selected_text(match self.mode {
+                GameMode::Shared => "Shared board (score attack)",
+                GameMode::Race => "Team race (identical mines)",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut self.mode,
+                    GameMode::Shared,
+                    "Shared board (score attack)",
+                );
+                ui.selectable_value(
+                    &mut self.mode,
+                    GameMode::Race,
+                    "Team race (identical mines)",
+                );
+            });
+        ui.checkbox(&mut self.no_guess, "No-guess boards")
+            .on_hover_text(
+                "Accepts only layouts proven solvable by number and subset logic; generation can fail explicitly at start/first reveal",
+            );
+        ui.small(match self.mode {
+            GameMode::Shared => "Everyone plays one board; highest score wins.",
+            GameMode::Race => {
+                "Each occupied team opens the same center and races on an independent board."
+            }
+        });
         ui.horizontal(|ui| {
             ui.label("Map entropy (server adds a secret salt)");
             ui.add(egui::DragValue::new(&mut self.seed).speed(1));
@@ -269,6 +301,8 @@ impl MinersApp {
             height: self.height,
             mines: self.mines,
             seed: self.seed,
+            mode: self.mode,
+            no_guess: self.no_guess,
         }
     }
 
@@ -379,6 +413,21 @@ impl MinersApp {
                 snapshot.config.width, snapshot.config.height, snapshot.config.mines
             ));
             columns[1].label("Generation seed: server-side secret");
+            columns[1].label(match snapshot.config.mode {
+                GameMode::Shared => "Mode: shared board • highest score wins",
+                GameMode::Race => "Mode: team race • common center • identical mines",
+            });
+            columns[1].label(if snapshot.config.no_guess {
+                "No-guess: ON (logic-verified generation)"
+            } else {
+                "No-guess: OFF (ordinary seeded generation)"
+            });
+            if snapshot.config.mode == GameMode::Race {
+                columns[1].small(
+                    "Finish order ranks first; explosions rank last, earliest explosion last.",
+                );
+                columns[1].small("The round ends after every occupied team finishes or explodes.");
+            }
             columns[1].add_space(10.0);
             columns[1].label("Any team sizes are valid:");
             columns[1].label("• FFA: use one player per team");
@@ -422,24 +471,68 @@ impl MinersApp {
         let mut teams = snapshot.teams.clone();
         let players = snapshot.players.clone();
         let winners = snapshot.winners.clone();
+        let race_teams = snapshot.race_teams.clone();
+        let ranking = snapshot.ranking.clone();
+        let racing = snapshot.config.mode == GameMode::Race;
+        let phase = snapshot.phase;
+        let no_guess = snapshot.config.no_guess;
         let mut restart = false;
         egui::SidePanel::right("scoreboard")
             .default_width(252.0)
             .resizable(true)
             .show(context, |ui| {
-                ui.heading("SCOREBOARD");
-                ui.label(format!("{} safe cells left", snapshot.remaining_safe));
-                ui.separator();
-                teams.sort_by(|left, right| {
-                    right
-                        .score
-                        .cmp(&left.score)
-                        .then_with(|| left.id.cmp(&right.id))
+                ui.heading(if racing {
+                    "RACE STANDINGS"
+                } else {
+                    "SCOREBOARD"
                 });
+                ui.label(format!(
+                    "{} safe cells left on your board",
+                    snapshot.remaining_safe
+                ));
+                if racing {
+                    ui.small(format!(
+                        "Identical mines • common center • No-guess {}",
+                        if no_guess { "ON" } else { "OFF" }
+                    ));
+                }
+                ui.separator();
+                if racing {
+                    teams.sort_by_key(|team| {
+                        ranking
+                            .iter()
+                            .position(|id| *id == team.id)
+                            .unwrap_or(usize::MAX)
+                    });
+                } else {
+                    teams.sort_by(|left, right| {
+                        right
+                            .score
+                            .cmp(&left.score)
+                            .then_with(|| left.id.cmp(&right.id))
+                    });
+                }
                 for team in &teams {
                     ui.group(|ui| {
+                        let race = race_teams.iter().find(|entry| entry.id == team.id);
+                        let rank = ranking
+                            .iter()
+                            .position(|id| *id == team.id)
+                            .map(|position| position + 1);
                         ui.horizontal(|ui| {
-                            let title = if winners.contains(&team.id) {
+                            let title = if let Some(race) = race {
+                                let show_rank = race.status == RaceStatus::Completed
+                                    || phase == GamePhase::Finished;
+                                match (show_rank, rank, race.status, winners.contains(&team.id)) {
+                                    (true, Some(rank), _, true) => {
+                                        format!("#{rank} ★ {}", team.name)
+                                    }
+                                    (true, Some(rank), _, false) => {
+                                        format!("#{rank} {}", team.name)
+                                    }
+                                    _ => team.name.clone(),
+                                }
+                            } else if winners.contains(&team.id) {
                                 format!("★ {}", team.name)
                             } else {
                                 team.name.clone()
@@ -456,6 +549,17 @@ impl MinersApp {
                                 },
                             );
                         });
+                        if let Some(race) = race {
+                            ui.small(format!(
+                                "{} • {} safe cells left",
+                                match race.status {
+                                    RaceStatus::Racing => "Racing",
+                                    RaceStatus::Completed => "Completed",
+                                    RaceStatus::Exploded => "Exploded",
+                                },
+                                race.remaining_safe
+                            ));
+                        }
                         ui.small(format!(
                             "{} safe • {} mines • {}✓ flags • {}✗ flags",
                             team.stats.safe_revealed,
@@ -536,6 +640,11 @@ impl MinersApp {
         if !self.show_help {
             return;
         }
+        let racing = self
+            .state
+            .snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.config.mode == GameMode::Race);
         egui::Window::new("How to play")
             .open(&mut self.show_help)
             .resizable(false)
@@ -546,7 +655,14 @@ impl MinersApp {
                 ui.add_space(6.0);
                 ui.label("Safe reveal: +1 per cell • Mine reveal: −5");
                 ui.label("Correct flags: +10 • Wrong flags: −2 at the end of the round");
-                ui.label("The highest scoring team wins; equal scores share the win.");
+                if racing {
+                    ui.label("Your team has a private board; every team has exactly the same mines.");
+                    ui.label("The common center opens automatically and awards no opening score.");
+                    ui.label("Completed teams rank by finish order. Exploded teams follow, earliest explosion last.");
+                    ui.label("The round ends after every occupied team completes or explodes.");
+                } else {
+                    ui.label("The highest scoring team wins; equal scores share the win.");
+                }
                 ui.add_space(6.0);
                 ui.label("Yellow outlines are awaiting server acknowledgement. Cells never reveal hidden mines in network data.");
             });

@@ -1,9 +1,17 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 use rand::rngs::StdRng;
 use rand::{seq::SliceRandom, SeedableRng};
 
 use crate::types::{Action, CellState, CellView, GameConfig, PlayerId, RuleError};
+
+const NO_GUESS_ATTEMPTS: u32 = 128;
+
+#[derive(Debug)]
+struct Constraint {
+    cells: BTreeSet<u32>,
+    mines: usize,
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct BoardOutcome {
@@ -69,14 +77,8 @@ impl Board {
         self.finished
     }
 
-    pub fn public_config(&self) -> GameConfig {
-        let mut config = self.config;
-        // The generation seed is equivalent to the mine layout after the first click. Never put
-        // it in snapshots; otherwise a modified client could recreate the private board.
-        config.seed = 0;
-        config
-    }
-
+    // The generation seed is redacted by `Match::snapshot_with_board`; a board only exposes
+    // sanitized cell views and never serializes its layout directly.
     pub fn apply(&mut self, action: Action, player: PlayerId) -> Result<BoardOutcome, RuleError> {
         if self.finished {
             return Err(RuleError::NotPlaying);
@@ -125,7 +127,7 @@ impl Board {
         if self.cells[index as usize].state == CellState::Flagged {
             return Err(RuleError::CellFlagged);
         }
-        self.ensure_generated(index);
+        self.ensure_generated(index)?;
 
         let starts = if self.cells[index as usize].state == CellState::Revealed {
             self.chord_starts(index)
@@ -218,6 +220,44 @@ impl Board {
             .collect()
     }
 
+    /// Opens the common race starting cell without assigning its score or ownership.
+    pub fn open_center(&mut self) -> Result<(), RuleError> {
+        let center = u32::from(self.config.height / 2) * u32::from(self.config.width)
+            + u32::from(self.config.width / 2);
+        let outcome = self.reveal(center, 0)?;
+        for changed in outcome.cells {
+            if changed.player == Some(0) {
+                self.cells[changed.index as usize].player = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reveals this team's mines after its first explosion and freezes the private board.
+    pub fn detonate(&mut self) -> Vec<CellView> {
+        self.finished = true;
+        let mut changed = Vec::new();
+        for index in 0..self.cells.len() {
+            if !self.cells[index].mine {
+                continue;
+            }
+            let state = self.cells[index].state;
+            if state == CellState::Hidden {
+                self.cells[index].state = CellState::Revealed;
+                self.cells[index].player = None;
+            }
+            if state != CellState::Revealed {
+                changed.push(self.view(index as u32));
+            }
+        }
+        changed
+    }
+
+    #[cfg(test)]
+    pub fn mine_layout(&self) -> Vec<bool> {
+        self.cells.iter().map(|cell| cell.mine).collect()
+    }
+
     pub fn remaining_flags(&self) -> Vec<(u32, bool, Option<PlayerId>)> {
         self.cells
             .iter()
@@ -232,11 +272,35 @@ impl Board {
         self.cells.get(index as usize).map(|cell| cell.mine)
     }
 
-    fn ensure_generated(&mut self, first: u32) {
+    fn ensure_generated(&mut self, first: u32) -> Result<(), RuleError> {
         if self.generated {
-            return;
+            return Ok(());
         }
-        self.generated = true;
+        let attempts = if self.config.no_guess {
+            NO_GUESS_ATTEMPTS
+        } else {
+            1
+        };
+        for attempt in 0..attempts {
+            let layout = self.layout(first, attempt);
+            if self.config.no_guess {
+                // Solve a fresh copy: arbitrary flags placed before the first reveal must never be
+                // treated as reliable hints by the no-guess proof.
+                let mut candidate = Self::new(self.config)?;
+                candidate.generated = true;
+                candidate.apply_layout(&layout);
+                if !candidate.solves_logically(first) {
+                    continue;
+                }
+            }
+            self.generated = true;
+            self.apply_layout(&layout);
+            return Ok(());
+        }
+        Err(RuleError::NoGuessBoard(attempts))
+    }
+
+    fn layout(&self, first: u32, attempt: u32) -> Vec<(bool, u8)> {
         let area = self.cells.len();
         let safe_zone: Vec<u32> = std::iter::once(first)
             .chain(self.neighbors(first))
@@ -247,18 +311,160 @@ impl Board {
         if candidates.len() < self.config.mines as usize {
             candidates = (0..area as u32).filter(|&index| index != first).collect();
         }
-        let mut rng = StdRng::seed_from_u64(self.config.seed);
+        let attempt_seed = self
+            .config
+            .seed
+            .wrapping_add(u64::from(attempt).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut rng = StdRng::seed_from_u64(attempt_seed);
         candidates.shuffle(&mut rng);
+        let mut mines = vec![false; area];
         for &index in candidates.iter().take(self.config.mines as usize) {
-            self.cells[index as usize].mine = true;
+            mines[index as usize] = true;
         }
-        for index in 0..area as u32 {
-            self.cells[index as usize].adjacent = self
-                .neighbors(index)
-                .into_iter()
-                .filter(|&neighbor| self.cells[neighbor as usize].mine)
-                .count() as u8;
+        (0..area as u32)
+            .map(|index| {
+                let adjacent = self
+                    .neighbors(index)
+                    .into_iter()
+                    .filter(|&neighbor| mines[neighbor as usize])
+                    .count() as u8;
+                (mines[index as usize], adjacent)
+            })
+            .collect()
+    }
+
+    fn apply_layout(&mut self, layout: &[(bool, u8)]) {
+        for (cell, &(mine, adjacent)) in self.cells.iter_mut().zip(layout) {
+            cell.mine = mine;
+            cell.adjacent = adjacent;
         }
+    }
+
+    /// Proves that this generated layout can be completed using only local number constraints
+    /// and subset subtraction. Every applied reveal is known safe before it is performed.
+    fn solves_logically(mut self, first: u32) -> bool {
+        if self.reveal(first, 0).is_err() {
+            return false;
+        }
+        loop {
+            if self
+                .cells
+                .iter()
+                .any(|cell| cell.state == CellState::Revealed && cell.mine)
+            {
+                return false;
+            }
+            if self.finished {
+                return true;
+            }
+            let constraints = self.constraints();
+            if self.apply_basic_deduction(&constraints) || self.apply_subset_deduction(&constraints)
+            {
+                continue;
+            }
+            return false;
+        }
+    }
+
+    fn constraints(&self) -> Vec<Constraint> {
+        self.cells
+            .iter()
+            .enumerate()
+            .filter(|(_, cell)| cell.state == CellState::Revealed && !cell.mine)
+            .filter_map(|(index, cell)| {
+                let neighbors = self.neighbors(index as u32);
+                let cells: BTreeSet<u32> = neighbors
+                    .iter()
+                    .copied()
+                    .filter(|&neighbor| self.cells[neighbor as usize].state == CellState::Hidden)
+                    .collect();
+                if cells.is_empty() {
+                    return None;
+                }
+                let flagged = neighbors
+                    .into_iter()
+                    .filter(|&neighbor| self.cells[neighbor as usize].state == CellState::Flagged)
+                    .count();
+                Some(Constraint {
+                    cells,
+                    mines: usize::from(cell.adjacent).saturating_sub(flagged),
+                })
+            })
+            .collect()
+    }
+
+    fn apply_basic_deduction(&mut self, constraints: &[Constraint]) -> bool {
+        for constraint in constraints {
+            if constraint.mines == 0 {
+                return self.reveal_known_safe(&constraint.cells);
+            }
+            if constraint.mines == constraint.cells.len() {
+                return self.flag_known_mines(&constraint.cells);
+            }
+        }
+        false
+    }
+
+    fn apply_subset_deduction(&mut self, constraints: &[Constraint]) -> bool {
+        for smaller in constraints {
+            for larger in constraints {
+                if smaller.cells.len() >= larger.cells.len()
+                    || !smaller.cells.is_subset(&larger.cells)
+                    || smaller.mines > larger.mines
+                {
+                    continue;
+                }
+                let difference: BTreeSet<u32> =
+                    larger.cells.difference(&smaller.cells).copied().collect();
+                let remaining = larger.mines - smaller.mines;
+                if remaining == 0 {
+                    return self.reveal_known_safe(&difference);
+                }
+                if remaining == difference.len() {
+                    return self.flag_known_mines(&difference);
+                }
+            }
+        }
+        false
+    }
+
+    fn reveal_known_safe(&mut self, cells: &BTreeSet<u32>) -> bool {
+        let mut changed = false;
+        for &index in cells {
+            if self.finished {
+                break;
+            }
+            if self.cells[index as usize].state != CellState::Hidden {
+                continue;
+            }
+            let Ok(outcome) = self.reveal(index, 0) else {
+                return false;
+            };
+            if outcome.mines_hit != 0 {
+                // A valid deduction can never reveal a mine. Reject the candidate rather than
+                // weakening the no-guess guarantee.
+                return false;
+            }
+            changed |= !outcome.cells.is_empty();
+        }
+        changed
+    }
+
+    fn flag_known_mines(&mut self, cells: &BTreeSet<u32>) -> bool {
+        let mut changed = false;
+        for &index in cells {
+            if self.finished {
+                break;
+            }
+            if self.cells[index as usize].state != CellState::Hidden {
+                continue;
+            }
+            let Ok(outcome) = self.flag(index, 0) else {
+                return false;
+            };
+            changed |= !outcome.cells.is_empty();
+        }
+        changed
     }
 
     fn all_mines_marked(&self) -> bool {
@@ -340,6 +546,7 @@ mod tests {
             height,
             mines,
             seed,
+            ..GameConfig::default()
         }
     }
 
@@ -443,5 +650,62 @@ mod tests {
                 assert_eq!(view.adjacent, 0);
             }
         }
+    }
+
+    #[test]
+    fn no_guess_generation_is_deterministic_and_actually_solved_by_logic() {
+        for seed in 0..12 {
+            let mut left = Board::new(GameConfig {
+                no_guess: true,
+                ..config(12, 9, 18, seed)
+            })
+            .unwrap();
+            let mut right = Board::new(GameConfig {
+                no_guess: true,
+                ..config(12, 9, 18, seed)
+            })
+            .unwrap();
+            left.reveal(58, 1).unwrap();
+            right.reveal(58, 1).unwrap();
+            assert_eq!(left.snapshot(), right.snapshot());
+            assert_eq!(left.mine_layout(), right.mine_layout());
+            assert!(left.clone().solves_logically(58), "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn impossible_no_guess_board_fails_without_silent_random_fallback() {
+        let mut board = Board::new(GameConfig {
+            no_guess: true,
+            ..config(2, 2, 2, 19)
+        })
+        .unwrap();
+        assert_eq!(
+            board.reveal(3, 1).unwrap_err(),
+            RuleError::NoGuessBoard(NO_GUESS_ATTEMPTS)
+        );
+        assert!(!board.generated);
+        assert!(board.mine_layout().iter().all(|mine| !mine));
+    }
+
+    #[test]
+    fn subset_deduction_can_prove_a_cell_safe_when_basic_rules_cannot() {
+        let mut board = Board::new(config(5, 5, 1, 3)).unwrap();
+        let layout = board.layout(2, 0);
+        board.apply_layout(&layout);
+        board.generated = true;
+        let constraints = vec![
+            Constraint {
+                cells: BTreeSet::from([0, 1]),
+                mines: 1,
+            },
+            Constraint {
+                cells: BTreeSet::from([0, 1, 2]),
+                mines: 1,
+            },
+        ];
+        assert!(board.apply_subset_deduction(&constraints));
+        assert_eq!(board.cells[2].state, CellState::Revealed);
+        assert!(!board.cells[2].mine);
     }
 }

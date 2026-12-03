@@ -220,6 +220,8 @@ impl ClientState {
         snapshot.remaining_safe = update.remaining_safe;
         snapshot.phase = update.phase;
         snapshot.winners = update.winners;
+        snapshot.race_teams = update.race_teams;
+        snapshot.ranking = update.ranking;
         snapshot.revision = update.revision;
     }
 
@@ -283,6 +285,7 @@ mod tests {
             height: 8,
             mines: 8,
             seed: 17,
+            ..GameConfig::default()
         })
         .unwrap();
         game.add_team(1, "Red").unwrap();
@@ -422,6 +425,55 @@ mod tests {
             now + Duration::from_millis(8),
         );
         assert_eq!(state.ping_rtt, Some(Duration::from_millis(8)));
+    }
+
+    #[test]
+    fn rival_race_revision_updates_public_progress_without_touching_private_cells() {
+        let mut game = Match::new(GameConfig {
+            mode: miners_core::GameMode::Race,
+            ..GameConfig {
+                width: 8,
+                height: 8,
+                mines: 8,
+                seed: 17,
+                ..GameConfig::default()
+            }
+        })
+        .unwrap();
+        game.add_team(1, "Red").unwrap();
+        game.add_team(2, "Blue").unwrap();
+        game.add_player(1, "Alice", 1).unwrap();
+        game.add_player(2, "Bob", 2).unwrap();
+        game.start().unwrap();
+        let mut state = ClientState::default();
+        state.apply(
+            ServerMessage::Welcome {
+                player: 2,
+                host: 1,
+                session: 99,
+                snapshot: game.snapshot_for("ABC234", 2),
+            },
+            Instant::now(),
+        );
+        let before = state.snapshot.clone().unwrap();
+        let index = before
+            .cells
+            .iter()
+            .find(|cell| cell.state == CellState::Hidden)
+            .unwrap()
+            .index;
+        let update = game.apply(1, Action::Flag { index }).unwrap();
+        assert!(!update.cells.is_empty());
+        let routed = game.update_for(&update, 2);
+        assert!(routed.cells.is_empty());
+
+        state.apply(ServerMessage::Update(routed), Instant::now());
+        let after = state.snapshot.unwrap();
+        assert_eq!(after.revision, before.revision + 1);
+        assert_eq!(after.cells, before.cells);
+        assert_eq!(after.race_teams, game.snapshot_for("ABC234", 2).race_teams);
+        assert_eq!(after.ranking, game.snapshot_for("ABC234", 2).ranking);
+        assert_eq!(after.remaining_safe, before.remaining_safe);
     }
 
     #[test]

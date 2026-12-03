@@ -9,7 +9,7 @@ mod types;
 
 pub use game::{Match, MatchUpdate};
 pub use types::{
-    Action, CellState, CellView, GameConfig, GamePhase, Player, PlayerId, RoomSnapshot, RuleError,
-    Team, TeamId, TeamScore, TeamStats, DEFAULT_HEIGHT, DEFAULT_MINES, DEFAULT_WIDTH,
-    MAX_BOARD_SIDE,
+    Action, CellState, CellView, GameConfig, GameMode, GamePhase, Player, PlayerId, RaceStatus,
+    RaceTeam, RoomSnapshot, RuleError, Team, TeamId, TeamScore, TeamStats, DEFAULT_HEIGHT,
+    DEFAULT_MINES, DEFAULT_WIDTH, MAX_BOARD_SIDE,
 };
