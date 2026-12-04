@@ -3,12 +3,10 @@ use eframe::egui::{
 };
 use miners_core::{Action, CellState, CellView, PlayerId, RaceStatus, RoomSnapshot, TeamId};
 
-use crate::state::ClientState;
-
-const HIDDEN: Color32 = Color32::from_rgb(39, 51, 66);
-const REVEALED: Color32 = Color32::from_rgb(15, 24, 34);
-const GRID: Color32 = Color32::from_rgb(10, 15, 22);
-const TEXT: Color32 = Color32::from_rgb(222, 230, 237);
+use crate::{
+    state::ClientState,
+    theme::{self, Palette},
+};
 
 /// Paints the board as one canvas and returns at most one requested action.
 ///
@@ -22,6 +20,7 @@ pub fn show(
     cell_size: f32,
     flag_mode: bool,
 ) -> Option<(u32, Action)> {
+    let palette = theme::palette(ui.ctx());
     let width = usize::from(snapshot.config.width);
     let height = usize::from(snapshot.config.height);
     let size = Vec2::new(width as f32 * cell_size, height as f32 * cell_size);
@@ -41,23 +40,42 @@ pub fn show(
         .show(ui, |ui| {
             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
             let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 2.0, HIDDEN);
+            painter.rect_filled(rect, 10.0, palette.board_hidden);
 
             for cell in &snapshot.cells {
                 let cell_rect = cell_rect(rect, snapshot, cell.index, cell_size);
-                paint_cell(&painter, cell_rect, cell, snapshot, state, cell_size);
+                paint_cell(
+                    &painter, cell_rect, cell, snapshot, state, cell_size, palette,
+                );
             }
-            paint_grid(&painter, rect, width, height, cell_size);
+            paint_grid(&painter, rect, width, height, cell_size, palette.grid);
+            painter.rect_stroke(
+                rect,
+                10.0,
+                Stroke::new(1.0_f32, palette.border),
+                egui::StrokeKind::Inside,
+            );
 
             let hovered = response
                 .hover_pos()
                 .and_then(|position| position_to_index(rect, position, cell_size, width, height));
             if let Some(index) = hovered {
                 let cell_rect = cell_rect(rect, snapshot, index, cell_size);
+                let corner = (cell_size * 0.12).clamp(1.0, 4.0);
+                painter.rect_filled(
+                    cell_rect.shrink(0.75),
+                    corner,
+                    Color32::from_rgba_unmultiplied(
+                        palette.accent.r(),
+                        palette.accent.g(),
+                        palette.accent.b(),
+                        28,
+                    ),
+                );
                 painter.rect_stroke(
-                    cell_rect,
-                    0.0,
-                    Stroke::new(1.5_f32, Color32::WHITE),
+                    cell_rect.shrink(0.75),
+                    corner,
+                    Stroke::new(1.5_f32, palette.accent),
                     egui::StrokeKind::Inside,
                 );
                 let cell = &snapshot.cells[index as usize];
@@ -76,7 +94,7 @@ pub fn show(
                     painter.rect_stroke(
                         rect,
                         0.0,
-                        Stroke::new(2.0_f32, Color32::YELLOW),
+                        Stroke::new(2.0_f32, palette.warning),
                         egui::StrokeKind::Inside,
                     );
                 }
@@ -113,14 +131,15 @@ fn paint_cell(
     snapshot: &RoomSnapshot,
     state: &ClientState,
     cell_size: f32,
+    palette: Palette,
 ) {
     if cell.state != CellState::Hidden {
         let fill = if cell.state == CellState::Revealed {
-            REVEALED
+            palette.board_revealed
         } else {
-            HIDDEN
+            palette.board_hidden
         };
-        painter.rect_filled(rect, 0.0, fill);
+        painter.rect_filled(rect.shrink(0.6), (cell_size * 0.1).clamp(1.0, 3.0), fill);
     }
     if let Some(player) = cell.player {
         if let Some(team) = player_team(snapshot, player) {
@@ -132,13 +151,13 @@ fn paint_cell(
         }
     }
     if state.player == cell.player.unwrap_or(0) && cell.player.is_some() {
-        painter.circle_filled(rect.left_top() + Vec2::splat(3.0), 1.5, Color32::WHITE);
+        painter.circle_filled(rect.left_top() + Vec2::splat(4.0), 1.8, palette.accent);
     }
 
     match cell.state {
         CellState::Hidden => {}
-        CellState::Flagged => paint_flag(painter, rect, cell, snapshot),
-        CellState::Revealed if cell.mine => paint_mine(painter, rect, cell_size),
+        CellState::Flagged => paint_flag(painter, rect, cell, snapshot, palette),
+        CellState::Revealed if cell.mine => paint_mine(painter, rect, cell_size, palette),
         CellState::Revealed => {
             if cell.adjacent > 0 {
                 painter.text(
@@ -146,25 +165,31 @@ fn paint_cell(
                     Align2::CENTER_CENTER,
                     cell.adjacent.to_string(),
                     FontId::proportional(cell_size * 0.58),
-                    number_color(cell.adjacent),
+                    number_color(cell.adjacent, palette),
                 );
             }
         }
     }
 }
 
-fn paint_flag(painter: &egui::Painter, rect: Rect, cell: &CellView, snapshot: &RoomSnapshot) {
+fn paint_flag(
+    painter: &egui::Painter,
+    rect: Rect,
+    cell: &CellView,
+    snapshot: &RoomSnapshot,
+    palette: Palette,
+) {
     let color = cell
         .player
         .and_then(|player| player_team(snapshot, player))
         .map(team_color)
-        .unwrap_or(Color32::LIGHT_RED);
+        .unwrap_or(palette.danger);
     let pole_x = rect.center().x - rect.width() * 0.05;
     let top = rect.top() + rect.height() * 0.2;
     let bottom = rect.bottom() - rect.height() * 0.2;
     painter.line_segment(
         [Pos2::new(pole_x, top), Pos2::new(pole_x, bottom)],
-        Stroke::new(1.5_f32, TEXT),
+        Stroke::new(1.5_f32, palette.text),
     );
     painter.add(Shape::convex_polygon(
         vec![
@@ -180,7 +205,7 @@ fn paint_flag(painter: &egui::Painter, rect: Rect, cell: &CellView, snapshot: &R
     ));
 }
 
-fn paint_mine(painter: &egui::Painter, rect: Rect, cell_size: f32) {
+fn paint_mine(painter: &egui::Painter, rect: Rect, cell_size: f32, palette: Palette) {
     let center = rect.center();
     let radius = cell_size * 0.25;
     for direction in 0..8 {
@@ -188,10 +213,10 @@ fn paint_mine(painter: &egui::Painter, rect: Rect, cell_size: f32) {
         let unit = Vec2::new(angle.cos(), angle.sin());
         painter.line_segment(
             [center + unit * radius * 0.8, center + unit * radius * 1.55],
-            Stroke::new(1.5_f32, Color32::from_rgb(255, 128, 90)),
+            Stroke::new(1.5_f32, palette.danger),
         );
     }
-    painter.circle_filled(center, radius, Color32::from_rgb(7, 10, 15));
+    painter.circle_filled(center, radius, palette.text);
     painter.circle_filled(
         center - Vec2::splat(radius * 0.25),
         radius * 0.25,
@@ -199,19 +224,26 @@ fn paint_mine(painter: &egui::Painter, rect: Rect, cell_size: f32) {
     );
 }
 
-fn paint_grid(painter: &egui::Painter, rect: Rect, width: usize, height: usize, cell_size: f32) {
+fn paint_grid(
+    painter: &egui::Painter,
+    rect: Rect,
+    width: usize,
+    height: usize,
+    cell_size: f32,
+    color: Color32,
+) {
     for x in 0..=width {
         let px = rect.left() + x as f32 * cell_size;
         painter.line_segment(
             [Pos2::new(px, rect.top()), Pos2::new(px, rect.bottom())],
-            Stroke::new(0.6_f32, GRID),
+            Stroke::new(0.5_f32, color),
         );
     }
     for y in 0..=height {
         let py = rect.top() + y as f32 * cell_size;
         painter.line_segment(
             [Pos2::new(rect.left(), py), Pos2::new(rect.right(), py)],
-            Stroke::new(0.6_f32, GRID),
+            Stroke::new(0.5_f32, color),
         );
     }
 }
@@ -251,6 +283,20 @@ fn position_to_index(
     Some((y * width + x) as u32)
 }
 
+pub fn team_label_color(context: &egui::Context, team: TeamId) -> Color32 {
+    let color = team_color(team);
+    if context.style().visuals.dark_mode {
+        return color;
+    }
+    // Saturated flag colors are intentionally bright. Darken the same colors for text on light
+    // cards so yellow and green team names remain legible without changing team identity.
+    Color32::from_rgb(
+        (u16::from(color.r()) * 3 / 5) as u8,
+        (u16::from(color.g()) * 3 / 5) as u8,
+        (u16::from(color.b()) * 3 / 5) as u8,
+    )
+}
+
 pub fn team_color(team: TeamId) -> Color32 {
     const PALETTE: [Color32; 10] = [
         Color32::from_rgb(239, 83, 80),
@@ -275,16 +321,29 @@ fn player_team(snapshot: &RoomSnapshot, player: PlayerId) -> Option<TeamId> {
         .map(|index| snapshot.players[index].team)
 }
 
-fn number_color(number: u8) -> Color32 {
-    match number {
-        1 => Color32::from_rgb(96, 165, 250),
-        2 => Color32::from_rgb(74, 222, 128),
-        3 => Color32::from_rgb(248, 113, 113),
-        4 => Color32::from_rgb(192, 132, 252),
-        5 => Color32::from_rgb(251, 146, 60),
-        6 => Color32::from_rgb(45, 212, 191),
-        7 => Color32::from_rgb(244, 114, 182),
-        _ => TEXT,
+fn number_color(number: u8, palette: Palette) -> Color32 {
+    if palette.dark_mode {
+        match number {
+            1 => Color32::from_rgb(96, 165, 250),
+            2 => Color32::from_rgb(74, 222, 128),
+            3 => Color32::from_rgb(248, 113, 113),
+            4 => Color32::from_rgb(192, 132, 252),
+            5 => Color32::from_rgb(251, 146, 60),
+            6 => Color32::from_rgb(45, 212, 191),
+            7 => Color32::from_rgb(244, 114, 182),
+            _ => palette.text,
+        }
+    } else {
+        match number {
+            1 => Color32::from_rgb(0, 102, 224),
+            2 => Color32::from_rgb(36, 138, 61),
+            3 => Color32::from_rgb(215, 0, 21),
+            4 => Color32::from_rgb(124, 58, 167),
+            5 => Color32::from_rgb(194, 66, 0),
+            6 => Color32::from_rgb(0, 122, 140),
+            7 => Color32::from_rgb(194, 38, 114),
+            _ => palette.text,
+        }
     }
 }
 
@@ -305,6 +364,20 @@ mod tests {
         );
         assert_eq!(position_to_index(rect, rect.max, 30.0, 2, 2), None);
         assert_eq!(position_to_index(rect, rect.min, 0.0, 2, 2), None);
+    }
+
+    #[test]
+    fn light_theme_team_labels_are_darker_than_flag_colors() {
+        let context = egui::Context::default();
+        context.set_visuals(egui::Visuals::light());
+        let flag = team_color(4);
+        let label = team_label_color(&context, 4);
+        assert_ne!(flag, label);
+        assert!(label.r() < flag.r());
+        assert!(label.g() < flag.g());
+
+        context.set_visuals(egui::Visuals::dark());
+        assert_eq!(team_label_color(&context, 4), flag);
     }
 
     #[test]
