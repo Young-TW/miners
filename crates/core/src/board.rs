@@ -103,19 +103,7 @@ impl Board {
             }
             CellState::Revealed => return Ok(Self::empty_outcome()),
         }
-        let mut changed = vec![self.view(index)];
-        if self.generated && self.all_mines_marked() {
-            self.finished = true;
-            // The phase change makes every correct flag's mine visible. Include all of them in
-            // this delta so incremental clients match a later full snapshot exactly.
-            changed = self
-                .cells
-                .iter()
-                .enumerate()
-                .filter(|(_, cell)| cell.mine && cell.state == CellState::Flagged)
-                .map(|(index, _)| self.view(index as u32))
-                .collect();
-        }
+        let changed = vec![self.view(index)];
         Ok(BoardOutcome {
             cells: changed,
             ..Self::empty_outcome()
@@ -173,7 +161,7 @@ impl Board {
             }
         }
 
-        if self.remaining_safe == 0 || self.all_mines_marked() {
+        if self.remaining_safe == 0 {
             self.finished = true;
             for index in 0..self.cells.len() {
                 if !self.cells[index].mine {
@@ -340,8 +328,8 @@ impl Board {
         }
     }
 
-    /// Proves that this generated layout can be completed using only local number constraints
-    /// and subset subtraction. Every applied reveal is known safe before it is performed.
+    /// Proves that this generated layout can reveal every safe cell using only local number
+    /// constraints and subset subtraction. Marking every mine alone is not a completion proof.
     fn solves_logically(mut self, first: u32) -> bool {
         if self.reveal(first, 0).is_err() {
             return false;
@@ -465,13 +453,6 @@ impl Board {
             changed |= !outcome.cells.is_empty();
         }
         changed
-    }
-
-    fn all_mines_marked(&self) -> bool {
-        self.cells
-            .iter()
-            .filter(|cell| cell.mine)
-            .all(|cell| cell.state != CellState::Hidden)
     }
 
     fn checked(&self, index: u32) -> Result<usize, RuleError> {

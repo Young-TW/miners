@@ -7,6 +7,7 @@ use miners_protocol::{
 use tokio::{
     net::{tcp::OwnedWriteHalf, TcpStream},
     sync::mpsc,
+    task::JoinHandle,
     time::timeout,
 };
 
@@ -71,7 +72,7 @@ pub async fn serve(stream: TcpStream, rooms: Arc<Rooms>, connection: u64) {
     }
 
     let writer_commands = commands.clone();
-    let mut writer = tokio::spawn(write_messages(
+    let writer = tokio::spawn(write_messages(
         write,
         incoming,
         writer_commands,
@@ -106,12 +107,22 @@ pub async fn serve(stream: TcpStream, rooms: Arc<Rooms>, connection: u64) {
         .send(Command::Disconnect { player, connection })
         .await;
     drop(commands);
+    close_writer(closed_by_room, writer).await;
+}
+
+async fn close_writer(closed_by_room: bool, mut writer: JoinHandle<()>) {
     if closed_by_room {
-        // Replacement/pruning must also unblock a stuck write immediately.
+        // Replacement/pruning must also unblock a stuck write immediately. This is the handle's
+        // first await, including when abort wins before the writer is scheduled again.
         writer.abort();
-    } else if timeout(HANDSHAKE_TIMEOUT, &mut writer).await.is_err() {
+    } else {
         // A read EOF can follow valid packets whose responses are still queued. Give the writer
-        // a bounded drain window, but never leave a detached task holding the old socket open.
+        // a bounded drain window. A completed timeout already consumed the JoinHandle, so polling
+        // it again would panic with "JoinHandle polled after completion".
+        if timeout(HANDSHAKE_TIMEOUT, &mut writer).await.is_ok() {
+            return;
+        }
+        // Never leave a detached task holding the old socket open after the drain deadline.
         writer.abort();
     }
     let _ = writer.await;
@@ -161,4 +172,21 @@ async fn send_initial_error(write: &mut OwnedWriteHalf, message: String) {
         },
     )
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn completed_writer_is_not_polled_again_after_draining() {
+        let writer = tokio::spawn(async {});
+        close_writer(false, writer).await;
+    }
+
+    #[tokio::test]
+    async fn room_shutdown_awaits_an_aborted_writer_only_once() {
+        let writer = tokio::spawn(std::future::pending::<()>());
+        close_writer(true, writer).await;
+    }
 }

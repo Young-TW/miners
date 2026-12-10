@@ -491,12 +491,12 @@ impl MinersApp {
                     ui.label(
                         "Finish order ranks first; exploded teams follow, earliest explosion last.",
                     );
-                    ui.small("The round ends after every occupied team finishes or explodes.");
+                    ui.small("Reveal every safe cell to finish. The round ends after every team finishes or explodes.");
                 } else {
                     ui.add_space(8.0);
                     ui.label("Safe cell +1 · Mine −5");
                     ui.label("Finish: correct flag +10 · wrong flag −2");
-                    ui.small("Finish by revealing every safe cell or marking every mine.");
+                    ui.small("Reveal every safe cell to finish. Marking every mine is not enough.");
                 }
                 ui.add_space(10.0);
                 theme::section_title(ui, "Any team size works");

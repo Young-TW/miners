@@ -460,7 +460,7 @@ async fn race_orders_completions_and_reverse_explosions_without_cross_team_cells
     // The third team deliberately reveals unknown cells until it explodes. Its private final
     // delta reveals the common layout, which this test can then use to force deterministic
     // actions on the other boards without exposing those layouts over their network messages.
-    let mut mines = vec![false; 64];
+    let mut mines = [false; 64];
     let mut exploded = false;
     for (offset, cell) in third_started.cells.iter().enumerate() {
         if cell.state != miners_core::CellState::Hidden {
@@ -525,7 +525,7 @@ async fn race_orders_completions_and_reverse_explosions_without_cross_team_cells
         GamePhase::Playing
     );
 
-    for (offset, is_mine) in mines.into_iter().enumerate() {
+    for (offset, is_mine) in mines.iter().copied().enumerate() {
         if !is_mine {
             continue;
         }
@@ -546,6 +546,32 @@ async fn race_orders_completions_and_reverse_explosions_without_cross_team_cells
             .iter()
             .filter(|update| { update.board_team.is_some() && update.board_team != Some(1) })
             .all(|update| update.cells.is_empty()));
+        assert_eq!(result.updates.last().unwrap().phase, GamePhase::Playing);
+    }
+    for (offset, cell) in first_started.cells.iter().enumerate() {
+        if mines[offset] || cell.state != miners_core::CellState::Hidden {
+            continue;
+        }
+        let request_id = 500 + offset as u64;
+        send(
+            &mut host.stream,
+            &ClientMessage::Action {
+                request_id,
+                action: Action::Reveal {
+                    index: offset as u32,
+                },
+            },
+        )
+        .await;
+        let result = receive_action_result(&mut host, request_id).await;
+        assert!(result
+            .updates
+            .iter()
+            .filter(|update| { update.board_team.is_some() && update.board_team != Some(1) })
+            .all(|update| update.cells.is_empty()));
+        if result.updates.last().unwrap().phase == GamePhase::Finished {
+            break;
+        }
     }
     send(&mut host.stream, &ClientMessage::Resync).await;
     // The initial snapshot is still useful after all queued public-only revisions: no layout

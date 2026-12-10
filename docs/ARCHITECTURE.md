@@ -80,7 +80,7 @@ Client A             Network              Room actor             Client B
 - 每次非爆雷完成依序加入 `completed`；每次第一次爆雷依序加入 `exploded`。該隊狀態立即凍結，後續操作回 `TeamFinished`。最後排名為 `completed + reverse(exploded)`；進行中的隊伍只在完成區與爆雷區之間作暫時進度排序。
 - 爆雷隊伍會看見自己的地雷，其他隊伍收不到這些 cells。全部參賽隊完成或爆雷才將 phase 改為 Finished；第一名完成者為 winners，全部爆雷則 winners 為空。
 - no-guess 在同一 deterministic seed 上最多產生 128 個候選配置。每個候選都在 fresh board 上展開首格，然後反覆套用：數字剩餘雷數為 0 ⇒ 周圍未知格安全；剩餘雷數等於未知格數 ⇒ 全是雷；以及兩個約束集合的 subset subtraction。任何邏輯推論出的 reveal 若踩雷會拒絕候選。
-- 只有證明可完成所有安全格或正確標記全部地雷的候選才會寫回權威棋盤。達到上限回 `NoGuessBoard(128)`，不 fallback 到一般隨機圖，也不在生成失敗時部分改掉舊回合。
+- 棋盤只在翻完所有安全格時完成；正確標記全部地雷不是完成條件，也不會凍結剩餘操作。no-guess 只接受已證明可實際翻完所有安全格的候選。達到上限回 `NoGuessBoard(128)`，不 fallback 到一般隨機圖，也不在生成失敗時部分改掉舊回合。
 
 ## 棋盤與反資料洩漏
 

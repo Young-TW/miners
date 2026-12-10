@@ -742,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn marking_every_mine_finishes_and_scores_correct_and_wrong_flags() {
+    fn marking_every_mine_does_not_finish_shared_board_with_hidden_safe_cells() {
         let mut game = Match::new(GameConfig {
             width: 2,
             height: 2,
@@ -758,15 +758,157 @@ mod tests {
         let mine = (0..4)
             .find(|&index| game.board.is_mine(index).unwrap())
             .unwrap();
-        let wrong = (1..4).find(|index| *index != mine).unwrap();
-        game.apply(1, Action::Flag { index: wrong }).unwrap();
+
         let update = game.apply(1, Action::Flag { index: mine }).unwrap();
+        assert_eq!(update.phase, GamePhase::Playing);
+        assert_eq!(update.remaining_safe, 2);
+        assert_eq!(update.teams[0].stats.correct_flags, 0);
+        assert!(!update.cells[0].mine, "a correct flag stays private");
+
+        let hidden_safe: Vec<u32> = (0..4)
+            .filter(|&index| {
+                !game.board.is_mine(index).unwrap()
+                    && game.board.snapshot()[index as usize].state == CellState::Hidden
+            })
+            .collect();
+        assert_eq!(hidden_safe.len(), 2);
+        let update = game
+            .apply(
+                1,
+                Action::Reveal {
+                    index: hidden_safe[0],
+                },
+            )
+            .unwrap();
+        assert_eq!(update.phase, GamePhase::Playing);
+        assert_eq!(update.remaining_safe, 1);
+        assert_eq!(update.teams[0].stats.correct_flags, 0);
+
+        let update = game
+            .apply(
+                1,
+                Action::Reveal {
+                    index: hidden_safe[1],
+                },
+            )
+            .unwrap();
         assert_eq!(update.phase, GamePhase::Finished);
+        assert_eq!(update.remaining_safe, 0);
+        assert_eq!(update.teams[0].stats.safe_revealed, 3);
+        assert_eq!(update.teams[0].stats.correct_flags, 1);
+        assert_eq!(update.teams[0].stats.wrong_flags, 0);
+        // Three safe reveals (+3), and the correct flag bonus is settled once (+10).
+        assert_eq!(update.teams[0].score, 13);
+        assert!(update
+            .cells
+            .iter()
+            .any(|cell| cell.index == mine && cell.state == CellState::Flagged && cell.mine));
+        assert_eq!(update.winners, vec![1]);
+        assert_eq!(
+            game.apply(1, Action::Flag { index: mine }),
+            Err(RuleError::NotPlaying)
+        );
+        assert_eq!(game.teams[&1].score, 13);
+    }
+
+    #[test]
+    fn race_can_reveal_last_safe_cells_after_marking_every_mine() {
+        let mut game = Match::new(GameConfig {
+            width: 2,
+            height: 2,
+            mines: 1,
+            seed: 9,
+            mode: GameMode::Race,
+            no_guess: false,
+        })
+        .unwrap();
+        game.add_team(1, "Red").unwrap();
+        game.add_player(1, "Alice", 1).unwrap();
+        game.start().unwrap();
+        let mine = (0..4)
+            .find(|&index| game.race_boards[&1].board.is_mine(index).unwrap())
+            .unwrap();
+
+        let update = game.apply(1, Action::Flag { index: mine }).unwrap();
+        assert_eq!(update.phase, GamePhase::Playing);
+        assert_eq!(update.race_teams[0].status, RaceStatus::Racing);
+        assert_eq!(update.remaining_safe, 2);
+        assert_eq!(update.teams[0].score, 0);
+
+        let hidden_safe: Vec<u32> = (0..4)
+            .filter(|&index| {
+                let board = &game.race_boards[&1].board;
+                !board.is_mine(index).unwrap()
+                    && board.snapshot()[index as usize].state == CellState::Hidden
+            })
+            .collect();
+        assert_eq!(hidden_safe.len(), 2);
+        let update = game
+            .apply(
+                1,
+                Action::Reveal {
+                    index: hidden_safe[0],
+                },
+            )
+            .unwrap();
+        assert_eq!(update.phase, GamePhase::Playing);
+        assert_eq!(update.race_teams[0].status, RaceStatus::Racing);
+
+        let update = game
+            .apply(
+                1,
+                Action::Reveal {
+                    index: hidden_safe[1],
+                },
+            )
+            .unwrap();
+        assert_eq!(update.phase, GamePhase::Finished);
+        assert_eq!(update.race_teams[0].status, RaceStatus::Completed);
+        assert_eq!(update.teams[0].stats.safe_revealed, 2);
+        assert_eq!(update.teams[0].stats.correct_flags, 1);
+        // The common center reveal is unscored: two player reveals plus one flag bonus.
+        assert_eq!(update.teams[0].score, 12);
+        assert_eq!(update.ranking, vec![1]);
+        assert_eq!(update.winners, vec![1]);
+    }
+
+    #[test]
+    fn race_explosion_still_scores_correct_and_wrong_flags() {
+        let mut game = Match::new(GameConfig {
+            width: 2,
+            height: 2,
+            mines: 2,
+            seed: 9,
+            mode: GameMode::Race,
+            no_guess: false,
+        })
+        .unwrap();
+        game.add_team(1, "Red").unwrap();
+        game.add_player(1, "Alice", 1).unwrap();
+        game.start().unwrap();
+        let board = &game.race_boards[&1].board;
+        let wrong = (0..4)
+            .find(|&index| {
+                !board.is_mine(index).unwrap()
+                    && board.snapshot()[index as usize].state == CellState::Hidden
+            })
+            .unwrap();
+        let mines: Vec<u32> = (0..4)
+            .filter(|&index| board.is_mine(index).unwrap())
+            .collect();
+        assert_eq!(mines.len(), 2);
+        game.apply(1, Action::Flag { index: wrong }).unwrap();
+        game.apply(1, Action::Flag { index: mines[0] }).unwrap();
+
+        let update = game.apply(1, Action::Reveal { index: mines[1] }).unwrap();
+        assert_eq!(update.phase, GamePhase::Finished);
+        assert_eq!(update.race_teams[0].status, RaceStatus::Exploded);
+        assert_eq!(update.teams[0].stats.mines_hit, 1);
         assert_eq!(update.teams[0].stats.correct_flags, 1);
         assert_eq!(update.teams[0].stats.wrong_flags, 1);
-        // One safe reveal (+1), correct flag (+10), wrong flag (-2).
-        assert_eq!(update.teams[0].score, 9);
-        assert_eq!(update.winners, vec![1]);
+        // Explosion (-5), correct flag (+10), wrong flag (-2).
+        assert_eq!(update.teams[0].score, 3);
+        assert!(update.winners.is_empty());
     }
 
     #[test]
@@ -898,6 +1040,15 @@ mod tests {
             .find(|&index| finished.board.is_mine(index).unwrap())
             .unwrap();
         finished.apply(1, Action::Flag { index: mine }).unwrap();
+        let hidden_safe: Vec<u32> = (0..4)
+            .filter(|&index| {
+                !finished.board.is_mine(index).unwrap()
+                    && finished.board.snapshot()[index as usize].state == CellState::Hidden
+            })
+            .collect();
+        for index in hidden_safe {
+            finished.apply(1, Action::Reveal { index }).unwrap();
+        }
         assert_eq!(finished.phase(), GamePhase::Finished);
 
         let new_config = GameConfig {

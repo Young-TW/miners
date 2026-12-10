@@ -27,11 +27,12 @@ cargo test --workspace --all-features --locked
 - 相同私有 seed 的確定性、hidden mine sanitize。
 - flood fill 去重、chord 旗數條件。
 - 2v2v3 與 FFA、隊友共同計分、斷線禁止操作。
-- 踩雷扣分、正／錯旗結算、全部安全格時保留正確旗幟與 bonus。
+- 踩雷扣分、爆雷時正／錯旗結算、全部安全格時保留正確旗幟與 bonus。
+- Shared／Race 標完所有地雷但仍有安全格時保持 Playing，可翻開最後幾格；完成時正確旗幟 bonus 只結算一次。
 - 同分並列、重新開局保留 roster 並清分數與棋盤。
 - 非法尺寸／雷數、寬高各自超過 100（即使總格數合法）、snapshot codec roundtrip、私有 seed 遮除。
 - 批次 presence 變更只增加一次 revision，未知玩家不會造成部分更新。
-- 多個 no-guess seed 的生成結果可重現，且每張被接受的圖都由確定性數字／子集求解器實際解完；2×2 高雷密度的無解情境必須明確失敗且保持棋盤未生成。
+- 多個 no-guess seed 的生成結果可重現，且每張被接受的圖都由確定性數字／子集求解器實際翻完所有安全格，不能只用標完全部地雷代替完成；2×2 高雷密度的無解情境必須明確失敗且保持棋盤未生成。
 - 子集推理可推出基本數字規則無法直接推出的安全格。
 - 競速各隊地雷完全一致、起始公開格一致，隊友同盤而對手棋盤獨立；玩家專屬 snapshot 與私有差量路由不互洩 cells。
 - 四隊情境驗證先完成先排、爆雷者依時間由晚到早排列、最早爆雷最後；未完成隊伍仍繼續，淘汰隊不可再操作。
@@ -49,12 +50,12 @@ cargo test --workspace --all-features --locked
 - 兩個 clients 同時 reveal 同一格：只有一個有效 Update，雙方都有 ACK；Pong barrier 確認無額外 Update。
 - 斷線後等 roster 確認，再憑 session token 重連且 player id 不變。
 - 有效 session 可直接取代仍在 half-open 狀態的舊連線，新連線可操作且舊 socket 被關閉。
-- Client 送出 Ping 後只關閉 TCP write half，仍能收到已排隊的 Pong，不會被誤當成主動剪除。
+- Client 送出 Ping 後只關閉 TCP write half，仍能收到已排隊的 Pong，不會被誤當成主動剪除；writer 正常 drain 完成或房間主動 abort 後，都只 await JoinHandle 一次。
 - 單目標訊息 queue 已滿時會剪除慢連線、轉移 host 並通知健康玩家。
 - 同批剪除兩個慢連線只發出一個連續的 roster revision，不制造健康 client 的假 gap。
 - 錯誤 protocol version 收到明確 Error；實際 v1 Create schema 即使無法用 v2 完整解碼，也能收到 protocol mismatch。
 - 三個真實 TCP clients 驗證競速隊友取得相同私有 Flag delta，對手取得同 revision 但空 cells；正式 reconnect Welcome 恢復自己隊伍的已插旗棋盤。
-- 三隊真實 TCP 對局實際打出一個完成者與兩個不同先後爆雷者，驗證最終排名、winners、全體公開狀態，同時確認他隊操作差量始終不含私有 cells。
+- 三隊真實 TCP 對局實際打出一個完成者與兩個不同先後爆雷者；完成者標完所有地雷後繼續翻完安全格，驗證不會提前凍結，並檢查最終排名、winners、全體公開狀態，同時確認他隊操作差量始終不含私有 cells。
 - 不可能生成 no-guess 圖時 Start 回明確 Error，房間連線仍存活且可回應後續 Ping。
 
 ### GUI-independent client
@@ -73,7 +74,7 @@ cargo test --workspace --all-features --locked
 1. 啟動 server，開至少三個 GUI（若要驗證 2v2v3 則七個）。
 2. 建房後加入，新增三隊並手動安排不同人數，確認各 client roster 一致。
 3. 同時點同一格，確認只計分一次；其他 client 的 owner strip、分數、revision 一致。
-4. 驗證空白展開、右鍵旗幟、取消旗幟、數字 chord、負分與並列勝利。
+4. 驗證空白展開、右鍵旗幟、取消旗幟、數字 chord、負分與並列勝利；尚有安全格時標完所有地雷，確認仍可 reveal／chord，翻完安全格才結束。
 5. 關閉一名非 host client，在 30 秒內按 Reconnect，確認 player/team/棋盤恢復。
 6. 關閉 host，確認仍連線玩家取得 host，新 host 可繼續管理。
 7. 結束回合後按 NEW ROUND，確認保留分隊、分數歸零、seed 仍不回傳。
