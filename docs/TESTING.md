@@ -55,7 +55,7 @@ cargo test --workspace --all-features --locked
 - 同批剪除兩個慢連線只發出一個連續的 roster revision，不制造健康 client 的假 gap。
 - 錯誤 protocol version 收到明確 Error；實際 v1 Create schema 即使無法用 v2 完整解碼，也能收到 protocol mismatch。
 - 三個真實 TCP clients 驗證競速隊友取得相同私有 Flag delta，對手取得同 revision 但空 cells；正式 reconnect Welcome 恢復自己隊伍的已插旗棋盤。
-- 三隊真實 TCP 對局實際打出一個完成者與兩個不同先後爆雷者；完成者標完所有地雷後繼續翻完安全格，驗證不會提前凍結，並檢查最終排名、winners、全體公開狀態，同時確認他隊操作差量始終不含私有 cells。
+- 三隊真實 TCP 對局實際打出一個完成者與兩個不同先後爆雷者；完成者標完所有地雷後繼續翻完安全格，驗證不會提前凍結，並檢查最終排名、winners、全體公開狀態與 flood-fill 後重複 reveal 的 ACK-only no-op，同時確認他隊操作差量始終不含私有 cells。
 - 不可能生成 no-guess 圖時 Start 回明確 Error，房間連線仍存活且可回應後續 Ping。
 
 ### GUI-independent client
@@ -66,7 +66,7 @@ cargo test --workspace --all-features --locked
 - 本機 Resync 送出失敗會解除 single-flight，下一個 gap 可重試；等待 State 逾時也會主動重送。
 - pending 同格去重、Action RTT 與 Ping RTT。
 - 中文玩家名稱不會發生 UTF-8 截斷 panic。
-- 棋盤 pointer 座標與右／下邊界、team color arbitrary ids。
+- 棋盤 pointer 座標與右／下邊界、team color arbitrary ids；淺色主題的一般文字、按鈕各狀態與選取文字都有足夠前景／背景對比。
 - GUI 實際使用的 `Connection` 對真實 Tokio server 建房、開局、reveal、收 Update／ACK。
 
 ## 手動多人驗收
@@ -83,7 +83,7 @@ cargo test --workspace --all-features --locked
 10. 建立 Team race，開至少三個 GUI 分成三隊，確認起始格相同；隊友看得到彼此操作，對手只看到公開進度。分別完成與先後爆雷，確認最終名次與「越早爆雷越後」一致。
 11. 在競速中關閉再重連隊友，確認其恢復原隊私有棋盤；NEW ROUND 後再次確認相同地雷、共同中心與分數／排名重設。
 12. 啟用 No-guess boards 開局，確認顯示設定並完成一張全邏輯圖；再以高雷密度測試明確生成錯誤，確認沒有暗中改用一般隨機圖。
-13. 用右上角的 theme 按鈕切換深／淺色，檢查連線頁、Lobby、棋盤、計分板與 Help 的文字／格子對比、圓角卡片、hover 狀態；縮到最小視窗時確認頁面仍可捲動。
+13. 用右上角的 theme 按鈕切換深／淺色，檢查連線頁、Lobby、棋盤、計分板與 Help 的一般文字、主要按鈕、按下／選取狀態、格子對比及圓角卡片；淺色主題不得出現白底白字，縮到最小視窗時確認頁面仍可捲動。
 
 ## 傳輸成本檢查
 

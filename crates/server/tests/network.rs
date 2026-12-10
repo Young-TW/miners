@@ -569,7 +569,13 @@ async fn race_orders_completions_and_reverse_explosions_without_cross_team_cells
             .iter()
             .filter(|update| { update.board_team.is_some() && update.board_team != Some(1) })
             .all(|update| update.cells.is_empty()));
-        if result.updates.last().unwrap().phase == GamePhase::Finished {
+        // A previous flood fill may already have opened this cell. Such a request is a valid
+        // ACK-only no-op and does not broadcast another Update.
+        if result
+            .updates
+            .last()
+            .is_some_and(|update| update.phase == GamePhase::Finished)
+        {
             break;
         }
     }

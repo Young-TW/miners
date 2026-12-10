@@ -39,6 +39,7 @@ pub struct Palette {
     pub text: Color32,
     pub muted: Color32,
     pub accent: Color32,
+    pub accent_text: Color32,
     pub success: Color32,
     pub warning: Color32,
     pub danger: Color32,
@@ -61,6 +62,7 @@ impl Palette {
                 text: Color32::from_rgb(245, 247, 250),
                 muted: Color32::from_rgb(154, 164, 178),
                 accent: Color32::from_rgb(10, 132, 255),
+                accent_text: Color32::WHITE,
                 success: Color32::from_rgb(48, 209, 88),
                 warning: Color32::from_rgb(255, 214, 10),
                 danger: Color32::from_rgb(255, 69, 58),
@@ -79,6 +81,7 @@ impl Palette {
                 text: Color32::from_rgb(29, 29, 31),
                 muted: Color32::from_rgb(110, 110, 115),
                 accent: Color32::from_rgb(0, 122, 255),
+                accent_text: Color32::BLACK,
                 success: Color32::from_rgb(36, 138, 61),
                 warning: Color32::from_rgb(178, 80, 0),
                 danger: Color32::from_rgb(215, 0, 21),
@@ -111,7 +114,7 @@ pub fn apply(context: &Context, appearance: Appearance) {
     visuals.window_corner_radius = CornerRadius::same(18);
     visuals.menu_corner_radius = CornerRadius::same(12);
     visuals.selection.bg_fill = palette.accent;
-    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    visuals.selection.stroke = Stroke::new(1.0_f32, palette.accent_text);
 
     visuals.widgets.noninteractive = egui::style::WidgetVisuals {
         bg_fill: palette.card,
@@ -141,7 +144,7 @@ pub fn apply(context: &Context, appearance: Appearance) {
         bg_fill: palette.accent,
         weak_bg_fill: palette.accent,
         bg_stroke: Stroke::new(1.0_f32, palette.accent),
-        fg_stroke: Stroke::new(1.0_f32, Color32::WHITE),
+        fg_stroke: Stroke::new(1.0_f32, palette.accent_text),
         corner_radius: CornerRadius::same(10),
         expansion: 1.0,
     };
@@ -221,15 +224,20 @@ pub fn inset_card(context: &Context) -> Frame {
         .inner_margin(Margin::same(12))
 }
 
-pub fn primary_button(text: impl Into<String>) -> Button<'static> {
-    Button::new(RichText::new(text.into()).color(Color32::WHITE).strong())
-        .fill(Color32::from_rgb(0, 122, 255))
-        .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(10))
+pub fn primary_button(context: &Context, text: impl Into<String>) -> Button<'static> {
+    let palette = palette(context);
+    Button::new(
+        RichText::new(text.into())
+            .color(palette.accent_text)
+            .strong(),
+    )
+    .fill(palette.accent)
+    .stroke(Stroke::NONE)
+    .corner_radius(CornerRadius::same(10))
 }
 
 pub fn accent_button(context: &Context, text: impl Into<String>) -> Button<'static> {
-    primary_button(text).fill(palette(context).accent)
+    primary_button(context, text)
 }
 
 pub fn pill(ui: &mut Ui, text: impl Into<String>, color: Color32) -> Response {
@@ -280,7 +288,65 @@ mod tests {
         let light = Palette::for_appearance(Appearance::Light);
         assert_ne!(dark.window, light.window);
         assert_ne!(dark.text, light.text);
+        assert_ne!(dark.accent_text, light.accent_text);
         assert_eq!(dark.accent, Color32::from_rgb(10, 132, 255));
         assert_eq!(light.accent, Color32::from_rgb(0, 122, 255));
+    }
+
+    #[test]
+    fn light_theme_text_contrasts_with_surfaces_and_accent_controls() {
+        let context = Context::default();
+        apply(&context, Appearance::Light);
+        let palette = palette(&context);
+        let style = context.style();
+        let visuals = &style.visuals;
+
+        assert_eq!(palette.accent_text, Color32::BLACK);
+        assert_eq!(visuals.override_text_color, Some(palette.text));
+        assert_eq!(visuals.widgets.active.fg_stroke.color, palette.accent_text);
+        assert_eq!(visuals.selection.stroke.color, palette.accent_text);
+        for widget in [
+            &visuals.widgets.noninteractive,
+            &visuals.widgets.inactive,
+            &visuals.widgets.hovered,
+            &visuals.widgets.open,
+        ] {
+            assert_eq!(widget.fg_stroke.color, palette.text);
+        }
+
+        for background in [
+            palette.window,
+            palette.panel,
+            palette.card,
+            palette.inset,
+            palette.hover,
+            palette.board_revealed,
+        ] {
+            assert!(
+                contrast_ratio(palette.text, background) >= 4.5,
+                "ordinary text lacks contrast on {background:?}"
+            );
+        }
+        assert!(contrast_ratio(palette.muted, palette.card) >= 4.5);
+        assert!(contrast_ratio(palette.accent_text, palette.accent) >= 4.5);
+    }
+
+    fn contrast_ratio(left: Color32, right: Color32) -> f32 {
+        let left = relative_luminance(left);
+        let right = relative_luminance(right);
+        (left.max(right) + 0.05) / (left.min(right) + 0.05)
+    }
+
+    fn relative_luminance(color: Color32) -> f32 {
+        fn channel(value: u8) -> f32 {
+            let value = f32::from(value) / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        }
+
+        0.2126 * channel(color.r()) + 0.7152 * channel(color.g()) + 0.0722 * channel(color.b())
     }
 }
