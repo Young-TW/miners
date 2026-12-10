@@ -32,7 +32,6 @@ pub struct MinersApp {
     seed: u64,
     mode: GameMode,
     no_guess: bool,
-    cell_size: f32,
     flag_mode: bool,
     last_connect: Option<Connect>,
     last_ping: Instant,
@@ -56,7 +55,6 @@ impl MinersApp {
             seed: 1,
             mode: GameMode::Shared,
             no_guess: false,
-            cell_size: 30.0,
             flag_mode: false,
             last_connect: None,
             last_ping: Instant::now() - PING_INTERVAL,
@@ -682,11 +680,8 @@ impl MinersApp {
                         ui.add_space(8.0);
                         theme::section_title(ui, "Board controls");
                         ui.checkbox(&mut self.flag_mode, "Flag mode (touch / one-button mouse)");
-                        ui.add(
-                            egui::Slider::new(&mut self.cell_size, 14.0..=48.0)
-                                .text("Cell size")
-                                .suffix(" px"),
-                        );
+                        ui.label("Board size: auto-fit");
+                        ui.small("Cells scale uniformly with the available game area.");
                         let ping = self
                             .state
                             .ping_rtt
@@ -759,8 +754,9 @@ impl MinersApp {
         ui.add_space(6.0);
         let requested = theme::card(ui.ctx())
             .inner_margin(egui::Margin::same(12))
+            .outer_margin(egui::Margin::ZERO)
             .show(ui, |ui| {
-                board::show(ui, snapshot, &self.state, self.cell_size, self.flag_mode)
+                board::show(ui, snapshot, &self.state, self.flag_mode)
             })
             .inner;
         if let Some((index, action)) = requested {

@@ -10,19 +10,20 @@ use crate::{
 
 /// Paints the board as one canvas and returns at most one requested action.
 ///
-/// This intentionally avoids allocating one egui widget per hidden cell. Even a 100x100 board
-/// only needs the background, grid lines and the visible decorations on ordinary frames.
-#[allow(clippy::too_many_arguments)]
+/// The limiting viewport axis determines one shared cell size, so resizing the window or
+/// scoreboard rescales the whole board without changing its aspect ratio. This intentionally
+/// avoids allocating one egui widget per hidden cell. Even a 100x100 board only needs the
+/// background, grid lines and the visible decorations on ordinary frames.
 pub fn show(
     ui: &mut Ui,
     snapshot: &RoomSnapshot,
     state: &ClientState,
-    cell_size: f32,
     flag_mode: bool,
 ) -> Option<(u32, Action)> {
     let palette = theme::palette(ui.ctx());
     let width = usize::from(snapshot.config.width);
     let height = usize::from(snapshot.config.height);
+    let cell_size = fitted_cell_size(ui.available_size(), width, height);
     let size = Vec2::new(width as f32 * cell_size, height as f32 * cell_size);
     let local_team = snapshot
         .players
@@ -122,6 +123,23 @@ pub fn show(
             }
         });
     requested
+}
+
+fn fitted_cell_size(available: Vec2, width: usize, height: usize) -> f32 {
+    if width == 0
+        || height == 0
+        || available.x <= 0.0
+        || available.y <= 0.0
+        || !available.x.is_finite()
+        || !available.y.is_finite()
+    {
+        return 1.0;
+    }
+    // One pixel is only a fallback for a degenerately small viewport. Normal boards shrink all
+    // the way to fit instead of forcing scrollbars through a larger arbitrary minimum cell size.
+    (available.x / width as f32)
+        .min(available.y / height as f32)
+        .max(1.0)
 }
 
 fn paint_cell(
@@ -350,6 +368,29 @@ fn number_color(number: u8, palette: Palette) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fitted_board_uses_the_limiting_axis_and_preserves_square_cells() {
+        let wide = fitted_cell_size(Vec2::new(600.0, 300.0), 20, 10);
+        assert_eq!(wide, 30.0);
+        assert_eq!(Vec2::new(20.0 * wide, 10.0 * wide), Vec2::new(600.0, 300.0));
+
+        let tall = fitted_cell_size(Vec2::new(300.0, 600.0), 20, 10);
+        assert_eq!(tall, 15.0);
+        assert_eq!(Vec2::new(20.0 * tall, 10.0 * tall), Vec2::new(300.0, 150.0));
+
+        assert!(fitted_cell_size(Vec2::new(1_200.0, 800.0), 20, 10) > wide);
+    }
+
+    #[test]
+    fn fitted_board_handles_empty_or_degenerate_viewports() {
+        assert_eq!(fitted_cell_size(Vec2::ZERO, 0, 10), 1.0);
+        assert_eq!(fitted_cell_size(Vec2::ZERO, 20, 10), 1.0);
+        assert_eq!(
+            fitted_cell_size(Vec2::new(f32::INFINITY, 300.0), 20, 10),
+            1.0
+        );
+    }
 
     #[test]
     fn pointer_conversion_excludes_right_and_bottom_edges() {

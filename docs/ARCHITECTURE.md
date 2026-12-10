@@ -69,7 +69,7 @@ Client A             Network              Room actor             Client B
 - Server accept/per-connection I/O 分離；房間 actor 不 await socket。
 - 每個 server outbound queue 是 256 messages。廣播與單目標 `State`／ACK／Error／Pong 的 `try_send` 失敗都會立即剪除慢連線並通知其他玩家，不會在房間 actor 上等候 socket。
 - Client GUI 的 outbound queue 也有界； pending action 限制 64 且同格去重。
-- 棋盤用單一 egui canvas 與 grid lines，不建立一個 widget per hidden cell。
+- 棋盤用單一 egui canvas 與 grid lines，不建立一個 widget per hidden cell；依遊戲區可用寬高取較小比例作為共同格邊長，視窗或計分板寬度改變時整盤等比縮放。
 - Release 啟用 thin LTO、單 codegen unit，保留正確性同時優化 runtime throughput。
 
 ## 競速與 no-guess 規則
