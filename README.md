@@ -143,4 +143,6 @@ docs/         # 架構、協定與測試文件
 
 ## 授權
 
-本專案採雙重授權，可選擇 [MIT](LICENSE-MIT) 或 [Apache License 2.0](LICENSE-APACHE)。
+Copyright (C) 2026 Young-TW
+
+本專案以 [GNU Affero General Public License v3.0](LICENSE) 授權（SPDX：`AGPL-3.0-only`）。使用、修改、散布與網路提供服務時，請遵守授權全文；本專案不提供任何擔保。

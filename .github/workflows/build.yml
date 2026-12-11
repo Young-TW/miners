@@ -44,7 +44,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build server and all frontends
         run: cargo build --release --locked --package miners-server --package miners --package miners-gpui --package miners-tui
-      - name: Collect executables
+      - name: Collect executables and license
         shell: bash
         run: |
           mkdir -p dist
@@ -52,6 +52,7 @@ jobs:
           cp "target/release/miners-server${{ matrix.suffix }}" dist/
           cp "target/release/miners-gpui${{ matrix.suffix }}" dist/
           cp "target/release/miners-tui${{ matrix.suffix }}" dist/
+          cp LICENSE dist/
       - name: Package Unix executables
         if: runner.os != 'Windows'
         run: tar -C dist -czf "${{ matrix.archive }}" .
