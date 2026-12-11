@@ -1,7 +1,7 @@
 //! Blocking-socket client isolated on dedicated reader/writer threads.
 //!
-//! With `TCP_NODELAY`, each action is flushed immediately without Tokio runtime work on the GUI
-//! thread. The UI receives a repaint notification as soon as a decoded message is queued.
+//! With `TCP_NODELAY`, each action is flushed immediately without Tokio runtime work on the
+//! frontend thread. The frontend receives a wake-up notification as soon as an event is queued.
 
 use std::{
     net::{Shutdown, TcpStream},
@@ -33,13 +33,13 @@ impl Connection {
     pub fn connect(
         address: String,
         connect: Connect,
-        repaint: impl Fn() + Send + Sync + 'static + Clone,
+        notify: impl Fn() + Send + Sync + 'static + Clone,
     ) -> Self {
         let (outbound, receiver) = mpsc::sync_channel(OUTBOUND_QUEUE);
         let (sender, events) = mpsc::sync_channel(EVENT_QUEUE);
         thread::Builder::new()
             .name("miners-net-writer".into())
-            .spawn(move || run_connection(address, connect, receiver, sender, repaint))
+            .spawn(move || run_connection(address, connect, receiver, sender, notify))
             .expect("cannot spawn network thread");
         Self { outbound, events }
     }
@@ -56,8 +56,8 @@ impl Connection {
         self.events.try_recv().ok()
     }
 
-    /// Blocking receive helper for embedding and headless integration tests. The native GUI uses
-    /// [`Connection::try_recv`] instead, so rendering never waits for the network.
+    /// Blocking receive helper for embedding and headless integration tests. Interactive
+    /// frontends normally use [`Connection::try_recv`] so input and rendering never wait here.
     pub fn recv_timeout(&self, duration: Duration) -> Result<NetworkEvent, mpsc::RecvTimeoutError> {
         self.events.recv_timeout(duration)
     }
@@ -68,12 +68,12 @@ fn run_connection(
     connect: Connect,
     outbound: Receiver<ClientMessage>,
     events: SyncSender<NetworkEvent>,
-    repaint: impl Fn() + Send + Sync + 'static + Clone,
+    notify: impl Fn() + Send + Sync + 'static + Clone,
 ) {
     let socket = match resolve_and_connect(&address) {
         Ok(socket) => socket,
         Err(error) => {
-            emit(&events, &repaint, NetworkEvent::Disconnected(error));
+            emit(&events, &notify, NetworkEvent::Disconnected(error));
             return;
         }
     };
@@ -81,7 +81,7 @@ fn run_connection(
     if let Err(error) = writer.set_nodelay(true) {
         emit(
             &events,
-            &repaint,
+            &notify,
             NetworkEvent::Disconnected(error.to_string()),
         );
         return;
@@ -93,25 +93,25 @@ fn run_connection(
     if let Err(error) = write_frame(&mut writer, &hello) {
         emit(
             &events,
-            &repaint,
+            &notify,
             NetworkEvent::Disconnected(error.to_string()),
         );
         return;
     }
     match read_frame::<ServerMessage, _>(&mut writer) {
         Ok(message @ ServerMessage::Welcome { .. }) => {
-            if !emit(&events, &repaint, NetworkEvent::Message(Box::new(message))) {
+            if !emit(&events, &notify, NetworkEvent::Message(Box::new(message))) {
                 return;
             }
         }
         Ok(ServerMessage::Error { message, .. }) => {
-            emit(&events, &repaint, NetworkEvent::Disconnected(message));
+            emit(&events, &notify, NetworkEvent::Disconnected(message));
             return;
         }
         Ok(_) => {
             emit(
                 &events,
-                &repaint,
+                &notify,
                 NetworkEvent::Disconnected("server did not send a Welcome message".into()),
             );
             return;
@@ -119,7 +119,7 @@ fn run_connection(
         Err(error) => {
             emit(
                 &events,
-                &repaint,
+                &notify,
                 NetworkEvent::Disconnected(error.to_string()),
             );
             return;
@@ -131,20 +131,20 @@ fn run_connection(
         Err(error) => {
             emit(
                 &events,
-                &repaint,
+                &notify,
                 NetworkEvent::Disconnected(error.to_string()),
             );
             return;
         }
     };
     let reader_events = events.clone();
-    let reader_repaint = repaint.clone();
+    let reader_notify = notify.clone();
     let reader_shutdown = match reader.try_clone() {
         Ok(socket) => socket,
         Err(error) => {
             emit(
                 &events,
-                &repaint,
+                &notify,
                 NetworkEvent::Disconnected(error.to_string()),
             );
             return;
@@ -157,7 +157,7 @@ fn run_connection(
                 Ok(message) => {
                     if !emit(
                         &reader_events,
-                        &reader_repaint,
+                        &reader_notify,
                         NetworkEvent::Message(Box::new(message)),
                     ) {
                         return;
@@ -171,7 +171,7 @@ fn run_connection(
                     };
                     emit(
                         &reader_events,
-                        &reader_repaint,
+                        &reader_notify,
                         NetworkEvent::Disconnected(message),
                     );
                     let _ = reader_shutdown.shutdown(Shutdown::Both);
@@ -185,7 +185,7 @@ fn run_connection(
         if let Err(error) = write_frame(&mut writer, &message) {
             emit(
                 &events,
-                &repaint,
+                &notify,
                 NetworkEvent::Disconnected(error.to_string()),
             );
             break;
@@ -212,10 +212,10 @@ fn resolve_and_connect(address: &str) -> Result<TcpStream, String> {
     Err(last_error)
 }
 
-fn emit(sender: &SyncSender<NetworkEvent>, repaint: &impl Fn(), event: NetworkEvent) -> bool {
+fn emit(sender: &SyncSender<NetworkEvent>, notify: &impl Fn(), event: NetworkEvent) -> bool {
     let sent = sender.send(event).is_ok();
     if sent {
-        repaint();
+        notify();
     }
     sent
 }
@@ -234,7 +234,7 @@ mod tests {
         let connection = Connection::connect(
             address.to_string(),
             Connect::Create {
-                player_name: "Headless GUI client".into(),
+                player_name: "Headless client".into(),
                 config: GameConfig {
                     width: 8,
                     height: 8,

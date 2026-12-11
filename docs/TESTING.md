@@ -58,16 +58,23 @@ cargo test --workspace --all-features --locked
 - 三隊真實 TCP 對局實際打出一個完成者與兩個不同先後爆雷者；完成者標完所有地雷後繼續翻完安全格，驗證不會提前凍結，並檢查最終排名、winners、全體公開狀態與 flood-fill 後重複 reveal 的 ACK-only no-op，同時確認他隊操作差量始終不含私有 cells。
 - 不可能生成 no-guess 圖時 Start 回明確 Error，房間連線仍存活且可回應後續 Ping。
 
-### GUI-independent client
+### Frontend-independent client core
 
 - Board／score delta 合併、stale/duplicate 忽略。
 - 對手競速 revision 只更新公開 race_teams／ranking，不碰自己棋盤 cells 或 remaining_safe。
 - revision gap 觸發 Resync 且不半套差量。
 - 本機 Resync 送出失敗會解除 single-flight，下一個 gap 可重試；等待 State 逾時也會主動重送。
-- pending 同格去重、Action RTT 與 Ping RTT。
+- pending 同格去重、Action RTT 與 Ping RTT；send 失敗回滾 pending。
+- Welcome 將重連資料換成同房碼、玩家名稱與私有 session token；leave 清除重連資料。
+- offline、非 Playing 與競速已完成／爆雷隊伍的前端棋盤操作資格判定一致。
+- `ClientRuntime` 不透過任何 GUI，對真實 Tokio server 建房、開局、reveal、收 Update／ACK 及 Ping/Pong。
+- 中性棋盤幾何的 auto-fit、格子原點、pointer 座標與右／下邊界。
+
+### egui adapter
+
+- egui 座標轉接共用棋盤幾何、team color arbitrary ids。
 - 中文玩家名稱不會發生 UTF-8 截斷 panic。
-- 棋盤 pointer 座標與右／下邊界、team color arbitrary ids；淺色主題的一般文字、按鈕各狀態與選取文字都有足夠前景／背景對比。
-- GUI 實際使用的 `Connection` 對真實 Tokio server 建房、開局、reveal、收 Update／ACK。
+- 淺色主題的一般文字、按鈕各狀態與選取文字都有足夠前景／背景對比。
 
 ## 手動多人驗收
 

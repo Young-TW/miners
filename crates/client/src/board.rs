@@ -1,12 +1,10 @@
 use eframe::egui::{
     self, Align2, Color32, FontId, Pos2, Rect, ScrollArea, Sense, Shape, Stroke, Ui, Vec2,
 };
-use miners_core::{Action, CellState, CellView, PlayerId, RaceStatus, RoomSnapshot, TeamId};
+use miners_client_core::{BoardLayout, BoardPoint, BoardViewport, ClientState};
+use miners_core::{Action, CellState, CellView, PlayerId, RoomSnapshot, TeamId};
 
-use crate::{
-    state::ClientState,
-    theme::{self, Palette},
-};
+use crate::theme::{self, Palette};
 
 /// Paints the board as one canvas and returns at most one requested action.
 ///
@@ -23,17 +21,10 @@ pub fn show(
     let palette = theme::palette(ui.ctx());
     let width = usize::from(snapshot.config.width);
     let height = usize::from(snapshot.config.height);
-    let cell_size = fitted_cell_size(ui.available_size(), width, height);
-    let size = Vec2::new(width as f32 * cell_size, height as f32 * cell_size);
-    let local_team = snapshot
-        .players
-        .iter()
-        .find(|player| player.id == state.player)
-        .map(|player| player.team);
-    let team_finished = snapshot
-        .race_teams
-        .iter()
-        .any(|team| Some(team.id) == local_team && team.status != RaceStatus::Racing);
+    let available = ui.available_size();
+    let layout = BoardLayout::fitted(BoardViewport::new(available.x, available.y), width, height);
+    let cell_size = layout.cell_size;
+    let size = Vec2::new(layout.width(), layout.height());
     let mut requested = None;
     ScrollArea::both()
         .id_salt("minefield-scroll")
@@ -102,10 +93,7 @@ pub fn show(
             }
 
             let secondary = response.secondary_clicked();
-            if (response.clicked() || secondary)
-                && snapshot.phase == miners_core::GamePhase::Playing
-                && !team_finished
-            {
+            if (response.clicked() || secondary) && state.can_interact_with_board(snapshot) {
                 if let Some(position) = response.interact_pointer_pos() {
                     if let Some(index) = position_to_index(rect, position, cell_size, width, height)
                     {
@@ -125,23 +113,7 @@ pub fn show(
     requested
 }
 
-fn fitted_cell_size(available: Vec2, width: usize, height: usize) -> f32 {
-    if width == 0
-        || height == 0
-        || available.x <= 0.0
-        || available.y <= 0.0
-        || !available.x.is_finite()
-        || !available.y.is_finite()
-    {
-        return 1.0;
-    }
-    // One pixel is only a fallback for a degenerately small viewport. Normal boards shrink all
-    // the way to fit instead of forcing scrollbars through a larger arbitrary minimum cell size.
-    (available.x / width as f32)
-        .min(available.y / height as f32)
-        .max(1.0)
-}
-
+// Auto-fit and pointer geometry are provided by miners-client-core.
 fn paint_cell(
     painter: &egui::Painter,
     rect: Rect,
@@ -267,11 +239,16 @@ fn paint_grid(
 }
 
 fn cell_rect(board: Rect, snapshot: &RoomSnapshot, index: u32, size: f32) -> Rect {
-    let width = u32::from(snapshot.config.width);
-    let x = index % width;
-    let y = index / width;
+    let layout = BoardLayout::new(
+        usize::from(snapshot.config.width),
+        usize::from(snapshot.config.height),
+        size,
+    );
+    let origin = layout
+        .cell_origin(index)
+        .expect("cell index must belong to the snapshot board");
     Rect::from_min_size(
-        board.min + Vec2::new(x as f32 * size, y as f32 * size),
+        Pos2::new(board.left() + origin.x, board.top() + origin.y),
         Vec2::splat(size),
     )
 }
@@ -283,22 +260,10 @@ fn position_to_index(
     width: usize,
     height: usize,
 ) -> Option<u32> {
-    // egui rectangles include their maximum edge, but board cells do not include the outer
-    // right/bottom border. Reject it explicitly and guard against invalid zoom values.
-    if size <= 0.0
-        || !size.is_finite()
-        || !rect.contains(position)
-        || position.x >= rect.right()
-        || position.y >= rect.bottom()
-    {
-        return None;
-    }
-    let x = ((position.x - rect.left()) / size).floor().max(0.0) as usize;
-    let y = ((position.y - rect.top()) / size).floor().max(0.0) as usize;
-    if x >= width || y >= height {
-        return None;
-    }
-    Some((y * width + x) as u32)
+    BoardLayout::new(width, height, size).index_at(BoardPoint::new(
+        position.x - rect.left(),
+        position.y - rect.top(),
+    ))
 }
 
 pub fn team_label_color(context: &egui::Context, team: TeamId) -> Color32 {
@@ -370,30 +335,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fitted_board_uses_the_limiting_axis_and_preserves_square_cells() {
-        let wide = fitted_cell_size(Vec2::new(600.0, 300.0), 20, 10);
-        assert_eq!(wide, 30.0);
-        assert_eq!(Vec2::new(20.0 * wide, 10.0 * wide), Vec2::new(600.0, 300.0));
-
-        let tall = fitted_cell_size(Vec2::new(300.0, 600.0), 20, 10);
-        assert_eq!(tall, 15.0);
-        assert_eq!(Vec2::new(20.0 * tall, 10.0 * tall), Vec2::new(300.0, 150.0));
-
-        assert!(fitted_cell_size(Vec2::new(1_200.0, 800.0), 20, 10) > wide);
-    }
-
-    #[test]
-    fn fitted_board_handles_empty_or_degenerate_viewports() {
-        assert_eq!(fitted_cell_size(Vec2::ZERO, 0, 10), 1.0);
-        assert_eq!(fitted_cell_size(Vec2::ZERO, 20, 10), 1.0);
-        assert_eq!(
-            fitted_cell_size(Vec2::new(f32::INFINITY, 300.0), 20, 10),
-            1.0
-        );
-    }
-
-    #[test]
-    fn pointer_conversion_excludes_right_and_bottom_edges() {
+    fn egui_pointer_adapter_uses_shared_board_geometry() {
         let rect = Rect::from_min_size(Pos2::new(10.0, 20.0), Vec2::splat(60.0));
         assert_eq!(
             position_to_index(rect, Pos2::new(11.0, 21.0), 30.0, 2, 2),

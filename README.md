@@ -1,6 +1,6 @@
 # Miners
 
-以 **Rust + egui/eframe** 實作的桌面版多人競技 Minesweeper。由獨立伺服器裁定棋盤與計分，支援任意玩家自由組成任意隊伍，不會自動平衡人數。
+多人競技 Minesweeper，內建 **Rust + egui/eframe** 桌面前端，並提供不依賴 UI 框架的 `miners-client-core`，可重用於 GPUI、ratatui 或 headless client。由獨立伺服器裁定棋盤與計分，支援任意玩家自由組成任意隊伍，不會自動平衡人數。
 
 ## 功能
 
@@ -100,6 +100,7 @@ cargo run --release -p miners
 ## 文件
 
 - [架構與低延遲同步設計](docs/ARCHITECTURE.md)
+- [GPUI／ratatui／headless 前端接入](docs/FRONTENDS.md)
 - [Wire protocol v2](docs/PROTOCOL.md)
 - [自動／手動測試與驗收](docs/TESTING.md)
 
@@ -121,7 +122,8 @@ crates/
   core/       # 唯一權威規則、私有棋盤、任意分隊與計分
   protocol/   # 版本化訊息、4-byte framing、同步／非同步 codec
   server/     # Tokio 多房間 actor、TCP、有界廣播與重連
-  client/     # eframe GUI、專用讀寫執行緒、差量合併與測試
+  client-core/ # 無 UI 依賴的 client runtime、socket、差量同步與棋盤幾何
+  client/     # egui/eframe adapter、Painter、主題與原生啟動器
 docs/         # 架構、協定與測試文件
 ```
 

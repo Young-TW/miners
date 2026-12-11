@@ -1,0 +1,16 @@
+[package]
+name = "miners-client-core"
+description = "Frontend-independent client runtime for multiplayer Minesweeper"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+miners-core.workspace = true
+miners-protocol.workspace = true
+
+[dev-dependencies]
+miners-server = { path = "../server" }
+tokio.workspace = true

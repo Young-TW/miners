@@ -1339,6 +1339,15 @@ name = "miners"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "miners-client-core",
+ "miners-core",
+ "miners-protocol",
+]
+
+[[package]]
+name = "miners-client-core"
+version = "0.1.0"
+dependencies = [
  "miners-core",
  "miners-protocol",
  "miners-server",

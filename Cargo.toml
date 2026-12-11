@@ -1,5 +1,11 @@
 [workspace]
-members = ["crates/core", "crates/protocol", "crates/server", "crates/client"]
+members = [
+    "crates/core",
+    "crates/protocol",
+    "crates/server",
+    "crates/client-core",
+    "crates/client",
+]
 resolver = "2"
 
 [workspace.package]
@@ -12,6 +18,7 @@ authors = ["Young-TW"]
 [workspace.dependencies]
 miners-core = { path = "crates/core" }
 miners-protocol = { path = "crates/protocol" }
+miners-client-core = { path = "crates/client-core" }
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 postcard = { version = "1.1", features = ["alloc"] }
 rand = "0.8"

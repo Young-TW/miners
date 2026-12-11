@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use miners_core::{Action, MatchUpdate, PlayerId, RoomSnapshot, TeamScore};
+use miners_core::{Action, GamePhase, MatchUpdate, PlayerId, RaceStatus, RoomSnapshot, TeamScore};
 use miners_protocol::{ClientMessage, ServerMessage};
 
 const MAX_PENDING_ACTIONS: usize = 64;
@@ -192,6 +192,26 @@ impl ClientState {
 
     pub fn is_host(&self) -> bool {
         self.online && self.player != 0 && self.player == self.host
+    }
+
+    /// Whether this player may currently submit board actions.
+    ///
+    /// The server remains authoritative; this shared predicate only keeps different frontends
+    /// from offering moves while offline, outside an active round, or after their race team has
+    /// completed or exploded.
+    pub fn can_interact_with_board(&self, snapshot: &RoomSnapshot) -> bool {
+        if !self.online || snapshot.phase != GamePhase::Playing {
+            return false;
+        }
+        let local_team = snapshot
+            .players
+            .iter()
+            .find(|player| player.id == self.player)
+            .map(|player| player.team);
+        !snapshot
+            .race_teams
+            .iter()
+            .any(|team| Some(team.id) == local_team && team.status != RaceStatus::Racing)
     }
 
     fn apply_update(&mut self, update: MatchUpdate, now: Instant, effects: &mut Effects) {
@@ -474,6 +494,33 @@ mod tests {
         assert_eq!(after.race_teams, game.snapshot_for("ABC234", 2).race_teams);
         assert_eq!(after.ranking, game.snapshot_for("ABC234", 2).ranking);
         assert_eq!(after.remaining_safe, before.remaining_safe);
+    }
+
+    #[test]
+    fn board_interaction_stops_for_offline_players_and_finished_race_teams() {
+        let mut game = Match::new(GameConfig {
+            mode: miners_core::GameMode::Race,
+            ..GameConfig::default()
+        })
+        .unwrap();
+        game.add_team(1, "Red").unwrap();
+        game.add_player(1, "Alice", 1).unwrap();
+        game.start().unwrap();
+        let mut state = state(&game);
+        assert!(state.can_interact_with_board(state.snapshot.as_ref().unwrap()));
+
+        state.snapshot.as_mut().unwrap().race_teams[0].status = RaceStatus::Completed;
+        assert!(!state.can_interact_with_board(state.snapshot.as_ref().unwrap()));
+
+        let snapshot = state.snapshot.as_mut().unwrap();
+        snapshot.race_teams[0].status = RaceStatus::Racing;
+        snapshot.phase = GamePhase::Finished;
+        assert!(!state.can_interact_with_board(state.snapshot.as_ref().unwrap()));
+
+        let snapshot = state.snapshot.as_mut().unwrap();
+        snapshot.phase = GamePhase::Playing;
+        state.online = false;
+        assert!(!state.can_interact_with_board(state.snapshot.as_ref().unwrap()));
     }
 
     #[test]

@@ -16,9 +16,6 @@ path = "src/main.rs"
 
 [dependencies]
 eframe.workspace = true
+miners-client-core.workspace = true
 miners-core.workspace = true
 miners-protocol.workspace = true
-
-[dev-dependencies]
-miners-server = { path = "../server" }
-tokio.workspace = true

@@ -11,24 +11,28 @@
 ## Crate 邊界
 
 ```text
-┌──────────────┐         miners-core          ┌──────────────┐
-│ miners GUI   │─────────────────────────────▶│ authoritative │
-│ eframe       │                              │ Match + Board │
-│ net threads  │──┐                       ┌──▶│ team scoring  │
-└──────────────┘  │                       │   └──────┬───────┘
-                  │  miners-protocol      │          │
-                  └───────▲───────────────┘          │
-                          │ postcard + TCP           │
-                   ┌──────┴───────┐                  │
-                   │ miners-server│──────────────────┘
-                   │ room actors  │
-                   └──────────────┘
+┌────────────────────────────────────────────────┐
+│ egui / GPUI / ratatui / headless adapters      │
+└──────────────────────┬─────────────────────────┘
+                       ▼
+             miners-client-core
+       runtime + state + net threads + geometry
+                       │
+                 miners-protocol
+                 postcard + TCP
+                       │
+                 miners-server
+                  room actors
+                       │
+                  miners-core
+          Match + Board + team scoring
 ```
 
-- `miners-core`：無 GUI、無 socket。`Board` 保有私有地雷並驗證 no-guess 可解性；`Match` 處理 roster、每隊 `RaceBoard`、revision、完成／爆雷事件與排名。
+- `miners-core`：無 UI、無 socket。`Board` 保有私有地雷並驗證 no-guess 可解性；`Match` 處理 roster、每隊 `RaceBoard`、revision、完成／爆雷事件與排名。
 - `miners-protocol`：雙方共用的型別與 bounded frame codec，避免 wire format 各自漂移。
 - `miners-server`：短時間鎖住的房間 registry，加上每房間一個 actor。
-- `miners` / `miners_client`：egui 畫面、原生 socket reader/writer、client state machine。
+- `miners-client-core`：不依賴 UI 框架或 async runtime 的 `ClientRuntime`、原生 socket reader/writer、client state machine、重連資料與中性棋盤幾何。
+- `miners` / `miners_client`：現有 egui adapter，只負責畫面、主題、輸入轉換與 repaint 通知，不再擁有連線生命週期邏輯。其他前端的接入邊界見 [前端接入指南](FRONTENDS.md)。
 
 ## 一次操作的時序
 
@@ -64,11 +68,11 @@ Client A             Network              Room actor             Client B
 ## 低延遲與背壓
 
 - 客戶端與伺服器都設定 `TCP_NODELAY`，每次 `write_all` 後立即 `flush`。
-- GUI thread 不做 DNS、connect、read 或 write；網路分為專用 reader／writer threads。
-- 封包進入 GUI event queue 時立即 `egui::Context::request_repaint`，不等 500 ms 保活重繪。
+- Frontend thread 不做 DNS、connect、read 或 write；網路分為專用 reader／writer threads。
+- 封包進入 client event queue 時立即呼叫 frontend-neutral notify callback；egui adapter 將其接到 `egui::Context::request_repaint`，GPUI／ratatui 可接自己的喚醒機制，不等 500 ms 保活 tick。
 - Server accept/per-connection I/O 分離；房間 actor 不 await socket。
 - 每個 server outbound queue 是 256 messages。廣播與單目標 `State`／ACK／Error／Pong 的 `try_send` 失敗都會立即剪除慢連線並通知其他玩家，不會在房間 actor 上等候 socket。
-- Client GUI 的 outbound queue 也有界； pending action 限制 64 且同格去重。
+- Client runtime 的 outbound queue 也有界；pending action 限制 64 且同格去重。`ClientRuntime::poll` 統一處理差量、重連 session 更新、Ping 與 Resync timeout，前端最慢每 500 ms 推進一次。
 - 棋盤用單一 egui canvas 與 grid lines，不建立一個 widget per hidden cell；依遊戲區可用寬高取較小比例作為共同格邊長，視窗或計分板寬度改變時整盤等比縮放。
 - Release 啟用 thin LTO、單 codegen unit，保留正確性同時優化 runtime throughput。
 

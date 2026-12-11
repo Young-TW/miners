@@ -4,6 +4,7 @@ use eframe::{
     egui::{self, RichText},
     CreationContext,
 };
+use miners_client_core::{ClientRuntime, TICK_INTERVAL};
 use miners_core::{
     GameConfig, GameMode, GamePhase, Player, RaceStatus, DEFAULT_HEIGHT, DEFAULT_MINES,
     DEFAULT_WIDTH, MAX_BOARD_SIDE,
@@ -12,16 +13,11 @@ use miners_protocol::{ClientMessage, Connect};
 
 use crate::{
     board,
-    net::{Connection, NetworkEvent},
-    state::ClientState,
     theme::{self, Appearance},
 };
 
-const PING_INTERVAL: Duration = Duration::from_secs(2);
-
 pub struct MinersApp {
-    connection: Option<Connection>,
-    state: ClientState,
+    client: ClientRuntime,
     server: String,
     player_name: String,
     room_code: String,
@@ -33,8 +29,6 @@ pub struct MinersApp {
     mode: GameMode,
     no_guess: bool,
     flag_mode: bool,
-    last_connect: Option<Connect>,
-    last_ping: Instant,
     show_help: bool,
     appearance: Appearance,
 }
@@ -43,8 +37,7 @@ impl MinersApp {
     pub fn new(context: &CreationContext<'_>) -> Self {
         theme::apply(&context.egui_ctx, Appearance::Dark);
         Self {
-            connection: None,
-            state: ClientState::default(),
+            client: ClientRuntime::default(),
             server: "127.0.0.1:7000".into(),
             player_name: "Player".into(),
             room_code: String::new(),
@@ -56,81 +49,38 @@ impl MinersApp {
             mode: GameMode::Shared,
             no_guess: false,
             flag_mode: false,
-            last_connect: None,
-            last_ping: Instant::now() - PING_INTERVAL,
             show_help: false,
             appearance: Appearance::Dark,
         }
     }
 
     fn connect(&mut self, connect: Connect, context: &egui::Context) {
-        let address = self.server.trim().to_owned();
-        self.last_connect = Some(connect.clone());
-        self.state = ClientState::default();
-        self.state.status = format!("Connecting to {address}…");
-        let repaint_context = context.clone();
-        self.connection = Some(Connection::connect(address, connect, move || {
-            repaint_context.request_repaint();
-        }));
+        self.client
+            .connect(&self.server, connect, repaint_notifier(context));
         context.request_repaint();
     }
 
+    fn reconnect(&mut self, context: &egui::Context) {
+        if self
+            .client
+            .reconnect(&self.server, repaint_notifier(context))
+        {
+            context.request_repaint();
+        }
+    }
+
     fn leave(&mut self) {
-        self.connection = None;
-        self.last_connect = None;
-        self.state = ClientState::default();
+        self.client.leave();
     }
 
     fn dispatch(&mut self, message: ClientMessage) {
-        let result = self
-            .connection
-            .as_ref()
-            .ok_or_else(|| "Not connected".to_owned())
-            .and_then(|connection| connection.send(message.clone()));
-        if let Err(error) = result {
-            self.state.cancel(&message);
-            self.state.status = error;
-        }
+        self.client.send(message);
     }
 
     fn poll_network(&mut self) {
-        let now = Instant::now();
-        let mut events = Vec::new();
-        if let Some(connection) = &self.connection {
-            while let Some(event) = connection.try_recv() {
-                events.push(event);
-            }
-        }
-        for event in events {
-            match event {
-                NetworkEvent::Message(message) => {
-                    let effects = self.state.apply(*message, now);
-                    if let Some((room, session)) = effects.joined {
-                        self.room_code = room.clone();
-                        self.last_connect = Some(Connect::Join {
-                            room,
-                            player_name: self.player_name.clone(),
-                            session: Some(session),
-                        });
-                        self.last_ping = now - PING_INTERVAL;
-                    }
-                    for message in effects.outbound {
-                        self.dispatch(message);
-                    }
-                }
-                NetworkEvent::Disconnected(message) => {
-                    self.state.mark_disconnected(message);
-                    self.connection = None;
-                }
-            }
-        }
-        for message in self.state.poll(now).outbound {
-            self.dispatch(message);
-        }
-        if self.state.online && now.saturating_duration_since(self.last_ping) >= PING_INTERVAL {
-            self.last_ping = now;
-            let ping = self.state.begin_ping(now);
-            self.dispatch(ping);
+        self.client.poll(Instant::now());
+        if let Some(snapshot) = &self.client.state().snapshot {
+            self.room_code = snapshot.room.clone();
         }
     }
 
@@ -193,7 +143,7 @@ impl MinersApp {
                         });
                     ui.add_space(10.0);
 
-                    if self.connection.is_some() {
+                    if self.client.has_connection() {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label("Connecting and synchronizing…");
@@ -233,20 +183,21 @@ impl MinersApp {
                                     context,
                                 );
                             }
-                            if let Some(connect) = self.last_connect.clone() {
-                                if ui
+                            if self.client.can_reconnect()
+                                && ui
                                     .add_sized([140.0, 42.0], egui::Button::new("Reconnect"))
                                     .clicked()
-                                {
-                                    self.connect(connect, context);
-                                }
+                            {
+                                self.reconnect(context);
                             }
                         });
                     }
-                    if !self.state.status.is_empty() {
+                    if !self.client.state().status.is_empty() {
                         ui.add_space(10.0);
                         theme::inset_card(ui.ctx()).show(ui, |ui| {
-                            ui.label(RichText::new(&self.state.status).color(palette.warning));
+                            ui.label(
+                                RichText::new(&self.client.state().status).color(palette.warning),
+                            );
                         });
                     }
                 });
@@ -332,14 +283,14 @@ impl MinersApp {
     }
 
     fn show_lobby(&mut self, ui: &mut egui::Ui) {
-        let Some(snapshot) = &self.state.snapshot else {
+        let Some(snapshot) = &self.client.state().snapshot else {
             return;
         };
         self.room_code = snapshot.room.clone();
         let players = snapshot.players.clone();
         let teams = snapshot.teams.clone();
-        let is_host = self.state.is_host();
-        let local_player = self.state.player;
+        let is_host = self.client.state().is_host();
+        let local_player = self.client.state().player;
         let mut messages = Vec::new();
 
         let palette = theme::palette(ui.ctx());
@@ -424,7 +375,7 @@ impl MinersApp {
                                     if player.connected { "●" } else { "○" },
                                 );
                                 ui.label(RichText::new(format_player(player)).strong());
-                                if player.id == self.state.host {
+                                if player.id == self.client.state().host {
                                     theme::pill(ui, "HOST", palette.accent);
                                 }
                                 ui.add_space(8.0);
@@ -520,7 +471,10 @@ impl MinersApp {
             if ui.button("Leave room").clicked() {
                 self.leave();
             }
-            ui.label(format!("Connected as player {}", self.state.player));
+            ui.label(format!(
+                "Connected as player {}",
+                self.client.state().player
+            ));
         });
         for message in messages {
             self.dispatch(message);
@@ -528,7 +482,7 @@ impl MinersApp {
     }
 
     fn show_scores(&mut self, context: &egui::Context) {
-        let Some(snapshot) = &self.state.snapshot else {
+        let Some(snapshot) = &self.client.state().snapshot else {
             return;
         };
         let mut teams = snapshot.teams.clone();
@@ -668,7 +622,7 @@ impl MinersApp {
                                             board::team_label_color(context, player.team),
                                             if player.connected { "●" } else { "○" },
                                         );
-                                        let suffix = if player.id == self.state.player {
+                                        let suffix = if player.id == self.client.state().player {
                                             " (you)"
                                         } else {
                                             ""
@@ -683,12 +637,14 @@ impl MinersApp {
                         ui.label("Board size: auto-fit");
                         ui.small("Cells scale uniformly with the available game area.");
                         let ping = self
-                            .state
+                            .client
+                            .state()
                             .ping_rtt
                             .map(|rtt| format!("{} ms", rtt.as_millis()))
                             .unwrap_or_else(|| "measuring…".into());
                         let action = self
-                            .state
+                            .client
+                            .state()
                             .action_rtt
                             .map(|rtt| format!("{} ms", rtt.as_millis()))
                             .unwrap_or_else(|| "no actions yet".into());
@@ -697,7 +653,7 @@ impl MinersApp {
                                 .small()
                                 .color(palette.muted),
                         );
-                        if snapshot.phase == GamePhase::Finished && self.state.is_host() {
+                        if snapshot.phase == GamePhase::Finished && self.client.state().is_host() {
                             ui.add_space(8.0);
                             restart = ui
                                 .add_sized(
@@ -720,7 +676,7 @@ impl MinersApp {
     }
 
     fn show_match(&mut self, ui: &mut egui::Ui) {
-        let Some(snapshot) = &self.state.snapshot else {
+        let Some(snapshot) = &self.client.state().snapshot else {
             return;
         };
         let palette = theme::palette(ui.ctx());
@@ -756,13 +712,11 @@ impl MinersApp {
             .inner_margin(egui::Margin::same(12))
             .outer_margin(egui::Margin::ZERO)
             .show(ui, |ui| {
-                board::show(ui, snapshot, &self.state, self.flag_mode)
+                board::show(ui, snapshot, self.client.state(), self.flag_mode)
             })
             .inner;
         if let Some((index, action)) = requested {
-            if let Some(message) = self.state.begin_action(index, action, Instant::now()) {
-                self.dispatch(message);
-            }
+            self.client.action(index, action, Instant::now());
         }
     }
 
@@ -771,7 +725,8 @@ impl MinersApp {
             return;
         }
         let racing = self
-            .state
+            .client
+            .state()
             .snapshot
             .as_ref()
             .is_some_and(|snapshot| snapshot.config.mode == GameMode::Race);
@@ -826,9 +781,9 @@ impl eframe::App for MinersApp {
                             self.appearance = self.appearance.toggled();
                             theme::apply(context, self.appearance);
                         }
-                        if self.state.online {
+                        if self.client.state().online {
                             theme::pill(ui, "●  ONLINE", palette.success);
-                        } else if self.connection.is_some() {
+                        } else if self.client.has_connection() {
                             ui.spinner();
                             ui.label(RichText::new("Connecting").color(palette.muted));
                         } else {
@@ -838,8 +793,8 @@ impl eframe::App for MinersApp {
                 });
             });
 
-        if self.state.online {
-            if let Some(snapshot) = self.state.snapshot.as_ref() {
+        if self.client.state().online {
+            if let Some(snapshot) = self.client.state().snapshot.as_ref() {
                 if snapshot.phase != GamePhase::Lobby {
                     self.show_scores(context);
                 }
@@ -848,8 +803,8 @@ impl eframe::App for MinersApp {
                 .frame(theme::toolbar_frame(context))
                 .show(context, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(&self.state.status);
-                        if let Some(snapshot) = &self.state.snapshot {
+                        ui.label(&self.client.state().status);
+                        if let Some(snapshot) = &self.client.state().snapshot {
                             ui.separator();
                             ui.label(
                                 RichText::new(format!(
@@ -874,13 +829,18 @@ impl eframe::App for MinersApp {
         egui::CentralPanel::default()
             .frame(theme::central_frame(context))
             .show(context, |ui| {
-                if self.connection.is_none() && !self.state.online {
+                if !self.client.has_connection() && !self.client.state().online {
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| self.show_connection(ui, context));
                     return;
                 }
-                let phase = self.state.snapshot.as_ref().map(|snapshot| snapshot.phase);
+                let phase = self
+                    .client
+                    .state()
+                    .snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.phase);
                 match phase {
                     Some(GamePhase::Lobby) => {
                         egui::ScrollArea::vertical()
@@ -898,12 +858,17 @@ impl eframe::App for MinersApp {
                 }
             });
 
-        context.request_repaint_after(if self.connection.is_some() {
-            Duration::from_millis(500)
+        context.request_repaint_after(if self.client.has_connection() {
+            TICK_INTERVAL
         } else {
             Duration::from_secs(1)
         });
     }
+}
+
+fn repaint_notifier(context: &egui::Context) -> impl Fn() + Send + Sync + 'static + Clone {
+    let context = context.clone();
+    move || context.request_repaint()
 }
 
 fn format_player(player: &Player) -> String {
