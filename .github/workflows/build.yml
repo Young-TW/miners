@@ -18,14 +18,17 @@ jobs:
           - os: ubuntu-latest
             platform: Linux
             artifact: miners-linux
+            archive: miners-linux.tar.gz
             suffix: ""
           - os: windows-latest
             platform: Windows
             artifact: miners-windows
+            archive: miners-windows.zip
             suffix: .exe
           - os: macos-latest
             platform: macOS
             artifact: miners-macos
+            archive: miners-macos.tar.gz
             suffix: ""
     runs-on: ${{ matrix.os }}
     steps:
@@ -46,9 +49,47 @@ jobs:
           mkdir -p dist
           cp "target/release/miners${{ matrix.suffix }}" dist/
           cp "target/release/miners-server${{ matrix.suffix }}" dist/
+      - name: Package Unix executables
+        if: runner.os != 'Windows'
+        run: tar -C dist -czf "${{ matrix.archive }}" .
+      - name: Package Windows executables
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path "dist/*" -DestinationPath "${{ matrix.archive }}"
       - name: Upload executables
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: dist/
+          path: ${{ matrix.archive }}
           if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          assets=(release/miners-*)
+          if [ "${#assets[@]}" -ne 3 ]; then
+            echo "Expected exactly three release assets" >&2
+            exit 1
+          fi
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
+              --title "$GITHUB_REF_NAME" \
+              --generate-notes
+          fi
