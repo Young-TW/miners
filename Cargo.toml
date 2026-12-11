@@ -5,13 +5,15 @@ members = [
     "crates/server",
     "crates/client-core",
     "crates/client",
+    "crates/gpui",
+    "crates/tui",
 ]
 resolver = "2"
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.81"
+rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 authors = ["Young-TW"]
 
@@ -19,12 +21,19 @@ authors = ["Young-TW"]
 miners-core = { path = "crates/core" }
 miners-protocol = { path = "crates/protocol" }
 miners-client-core = { path = "crates/client-core" }
+async-channel = "2"
+crossterm = "0.29"
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+env_logger = "0.11"
+gpui = "0.3.0"
+gpui-platform = { version = "0.3.0", package = "gpui_platform", features = ["font-kit", "wayland", "x11"] }
 postcard = { version = "1.1", features = ["alloc"] }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29"] }
 rand = "0.8"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+unicode-width = "0.2"
 
 [profile.release]
 lto = "thin"

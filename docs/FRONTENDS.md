@@ -1,4 +1,19 @@
-# 接入其他前端：GPUI、ratatui 與 headless client
+# 三種前端與 headless client 接入
+
+## 建置與啟動
+
+所有前端都可與其他前端混合連到同一個 server，且各自獨立建置執行：
+
+| Package | UI | 指令 |
+| --- | --- | --- |
+| `miners` | egui / eframe | `cargo run -p miners` |
+| `miners-gpui` | GPUI 0.3 | `cargo run -p miners-gpui` |
+| `miners-tui` | ratatui 0.30 / crossterm | `cargo run -p miners-tui` |
+| `miners-client-core` | 無 UI 的共用 library | `cargo check -p miners-client-core` |
+
+將 `-p` 改為 `cargo build -p <package>` 可只建置所需前端。需要 1.100 以上 Rust；桌面 Linux 相依套件請見 `flake.nix`，TUI 不依賴圖形視窗函式庫。
+
+三種前端均提供建房完整設定、房碼加入、Lobby 分隊／FFA、主辦者開始、棋盤 reveal／插旗／chord、Shared／Race 計分板、狀態及 Ping／Action RTT、斷線重連與完成後再開局。私有 seed 與對手棋盤只由伺服器管理。
 
 ## 原則：共用 client runtime，不強行共用 Widget tree
 
@@ -35,7 +50,7 @@ miners-protocol = { path = "../protocol" }
 # 再加上 gpui，或 ratatui + terminal backend。
 ```
 
-建議套件分別放在 `crates/client-gpui`、`crates/client-tui`；目前 repository 提供的是共用核心與現有 egui adapter，尚未加入這兩個新套件。
+Repository 已提供三種可獨立選擇的實作：`crates/client`（`miners`，egui）、`crates/gpui`（`miners-gpui`）與 `crates/tui`（`miners-tui`，ratatui）。新增其他 headless adapter 時，也應遵循相同的依賴邊界。
 
 ## 共用 API
 
@@ -104,41 +119,29 @@ let snapshot = client.state().snapshot.as_ref();
 - `board.rs`：把 egui `Pos2` 減去棋盤原點，轉成中性 `BoardPoint`；Painter、hover、顏色與捲動保留在 egui。
 - `theme.rs`：egui `Visuals`、圓角 Frame 與按鈕，不進入共用核心。
 
-## GPUI 接入要點
+## GPUI adapter
 
-這裡是架構指南，不是假定某一版 GPUI API 的完整範例：
+實作位於 `crates/gpui/src`，使用 GPUI 0.3.0 的 `gpui`、`gpui_platform`：
 
-1. 在一個 GPUI Model/Entity 中擁有 `ClientRuntime`。
-2. `connect` 的通知 closure 只排程一次 UI-thread wake／view notification；不要從 closure 直接寫 entity。
-3. 在 UI thread 的定時器中，透過 entity update 呼叫 `poll` 並通知 view 重繪，週期不超過 `TICK_INTERVAL`。
-4. render 時從 `state().snapshot` 產生 GPUI elements；分數排序、圓角、字體與主題可以使用 GPUI 原生風格。
-5. 滑鼠事件將座標減去 board origin，再交給 `BoardLayout::index_at`；成功得到 index 後呼叫 `action`。
-6. GPUI async runtime 可以存在，但內建的 client TCP 仍使用自己的 reader／writer threads，不要求 Tokio。
+- `app.rs` 實作表單、Lobby、計分板、鍵盤及 command adapter。左上角 theme 按鈕切換深／淺色，Help 顯示規則。
+- `board.rs` 使用單一 canvas，避免 100×100 版面上建立大量按鈕。左鍵 reveal／chord，右鍵 flag，F 切換左鍵插旗模式；amber 邊框代表 pending ACK。
+- 表單欄位用 Tab／Shift+Tab 移動、Backspace 刪除、Ctrl/Cmd+V 貼上，Escape 離開欄位；點選按鈕即可執行動作。
+- `MinersView` 在 UI thread 擁有 `ClientRuntime`；socket callback 只以 `async_channel` 通知前景 task poll，另有 500ms timer 推進 Ping／Resync，不跨 thread 修改 entity。
+- canvas 記錄實際 bounds；`fitted_board` 同時服務繪圖與 hit testing，並將視窗座標減去相同棋盤原點，再交給 `BoardLayout`。
+- 再開局使用前端保留的最後請求 seed 前進，不能直接前進 snapshot 中已遮除為 0 的 seed。
 
-## ratatui 接入要點
+## ratatui adapter
 
-ratatui 可以用固定短 tick，network callback 先用 `|| {}`：
+實作位於 `crates/tui/src`。啟動後依畫面底下的快捷鍵操作，設定畫面可編輯完整建房參數；Lobby 提供分隊、加隊伍、FFA、開始，對局提供游標、分數板及重連／再開局指令。
 
-```rust
-loop {
-    client.poll(std::time::Instant::now());
-    terminal.draw(|frame| draw_miners(frame, client.state()))?;
-
-    if crossterm::event::poll(std::time::Duration::from_millis(50))? {
-        let event = crossterm::event::read()?;
-        handle_terminal_event(&mut client, event);
-    }
-}
-```
-
-其中 `draw_miners` 與 `handle_terminal_event` 由 TUI 實作。50 ms tick 只是範例，重點是持續推進 `poll`，並維持 terminal input non-blocking。
-
-TUI 的其他建議：
-
-- 保留目前格子的 x／y 作為 view state；用 `cell_index` 做邊界轉換，方向鍵移動後再送 `action`。
-- `F` 切換旗幟模式、`Enter` reveal／chord等快捷鍵屬於 frontend input adapter，不放入 protocol。
-- `ClientState::pending` 可改用文字或底色表示等待 ACK；`ping_rtt`、`action_rtt` 可直接畫在 status line。
-- terminal cell 不是正方形；可沿用 `BoardLayout` 的索引規則，但視覺寬高要由 TUI adapter 決定，不能假設一個字元的畫面寬高相同。
+- 一般操作：F1／? 開 Help，q 離開確認、d 斷線確認、Ctrl-C 立即離開；Lobby 與棋盤可用方向鍵或 hjkl。
+- 連線頁：Tab／方向鍵移動，文字欄有完整 UTF-8 編輯與貼上；F5 建房、F6 加入、F7 重連、Alt-N 新 seed、Esc 取消連線。
+- Lobby：t 換自己的隊伍，左右鍵換選定玩家隊伍；host 用 a 新增隊伍、f 切換 FFA、s 開始。
+- 棋盤：Enter／Space reveal（或 flag mode 時插旗），f 插旗、c chord、m 切換 flag mode、v 切換 fit／pan；左右滑鼠鍵也支援 reveal／flag。PageUp／PageDown 翻頁，Home／End 移到列首尾，Ctrl-Home／Ctrl-End 移到整個棋盤首尾；完成後 host 按 r 再開局。
+- 命令與授權失敗由共用 status 顯示，不會自行推測遊戲結果。network callback 透過 channel 喚醒 event loop；固定 50 ms tick 保證不超過 `TICK_INTERVAL` 就 poll 一次，不會一直等待鍵盤。
+- 以 `cell_index` 將游標轉成 row-major index；terminal 版面負責 glyph 寬高與 clipping，不能假定一個字元是正方形。
+- full snapshot 或尺寸改變後 clamp 游標；可在小視窗捲到所選格，不以超出 snapshot 的舊座標送操作。
+- terminal guard 負責離開 alternate screen、還原 raw mode 與顯示游標；退出時呼叫 `leave`，panic 與一般錯誤都不能留下損壞的 terminal。
 
 ## 新前端驗收清單
 

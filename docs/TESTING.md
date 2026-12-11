@@ -14,7 +14,7 @@ nix develop --command ./scripts/check.sh
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
 ```
 
@@ -70,15 +70,18 @@ cargo test --workspace --all-features --locked
 - `ClientRuntime` 不透過任何 GUI，對真實 Tokio server 建房、開局、reveal、收 Update／ACK 及 Ping/Pong。
 - 中性棋盤幾何的 auto-fit、格子原點、pointer 座標與右／下邊界。
 
-### egui adapter
+### 三種前端 adapters
 
-- egui 座標轉接共用棋盤幾何、team color arbitrary ids。
-- 中文玩家名稱不會發生 UTF-8 截斷 panic。
-- 淺色主題的一般文字、按鈕各狀態與選取文字都有足夠前景／背景對比。
+- egui 座標轉接共用棋盤幾何、team color arbitrary ids；中文玩家名稱不會發生 UTF-8 截斷 panic。
+- egui 淺色主題的一般文字、按鈕各狀態與選取文字都有足夠前景／背景對比。
+- GPUI 以相同 fitted geometry 驗證縮放後的座標與右／下邊界，點擊只翻譯為 Reveal／Flag（chord 仍由 server 判斷）。
+- GPUI 表單導覽與下一次 seed 的前進有獨立測試；再開局不能使用已遮除的 snapshot seed。
+- TUI 的游標與選擇移動、Unicode 輸入邊界、視窗 clipping 與棋盤 cell 映射各有不依賴 terminal 的測試。
+- TUI 的 terminal setup／teardown 在一般退出與錯誤路徑都需驗證，避免 raw mode 或隱藏游標殘留。
 
 ## 手動多人驗收
 
-1. 啟動 server，開至少三個 GUI（若要驗證 2v2v3 則七個）。
+1. 啟動 server，開至少三個任選 GUI／TUI（若要驗證 2v2v3 則七個）；三個 package 混合連線時行為應一致。
 2. 建房後加入，新增三隊並手動安排不同人數，確認各 client roster 一致。
 3. 同時點同一格，確認只計分一次；其他 client 的 owner strip、分數、revision 一致。
 4. 驗證空白展開、右鍵旗幟、取消旗幟、數字 chord、負分與並列勝利；尚有安全格時標完所有地雷，確認仍可 reveal／chord，翻完安全格才結束。
@@ -91,6 +94,9 @@ cargo test --workspace --all-features --locked
 11. 在競速中關閉再重連隊友，確認其恢復原隊私有棋盤；NEW ROUND 後再次確認相同地雷、共同中心與分數／排名重設。
 12. 啟用 No-guess boards 開局，確認顯示設定並完成一張全邏輯圖；再以高雷密度測試明確生成錯誤，確認沒有暗中改用一般隨機圖。
 13. 用右上角的 theme 按鈕切換深／淺色，檢查連線頁、Lobby、棋盤、計分板與 Help 的一般文字、主要按鈕、按下／選取狀態、格子對比及圓角卡片；淺色主題不得出現白底白字，縮到最小視窗時確認頁面仍可捲動。
+14. 分別用 `cargo run -p miners-gpui` 與 `cargo run -p miners-tui` 各完成一次建房／加入、不對稱分隊、開始、reveal／flag／chord、重連、完成及再開局，確認不是只有畫面展示。
+15. 對 TUI 輸入中文與 emoji 玩家名稱，並在 100×100 棋盤、窄小視窗及 resize 後移動游標、翻頁及操作；確認不 panic、版面可安全裁切、選中格始終可見。一般離開、錯誤與 panic 後，terminal 都應恢復一般游標與輸入模式。
+16. 分別執行 `cargo build --locked -p miners`、`cargo build --locked -p miners-gpui`、`cargo build --locked -p miners-tui`，確認玩家不需建置另外兩個前端。
 
 ## 傳輸成本檢查
 

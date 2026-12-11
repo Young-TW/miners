@@ -39,16 +39,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev pkg-config
+            libfontconfig1-dev libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libvulkan1 pkg-config
       - uses: Swatinem/rust-cache@v2
-      - name: Build server and client
-        run: cargo build --release --locked --package miners-server --package miners
+      - name: Build server and all frontends
+        run: cargo build --release --locked --package miners-server --package miners --package miners-gpui --package miners-tui
       - name: Collect executables
         shell: bash
         run: |
           mkdir -p dist
           cp "target/release/miners${{ matrix.suffix }}" dist/
           cp "target/release/miners-server${{ matrix.suffix }}" dist/
+          cp "target/release/miners-gpui${{ matrix.suffix }}" dist/
+          cp "target/release/miners-tui${{ matrix.suffix }}" dist/
       - name: Package Unix executables
         if: runner.os != 'Windows'
         run: tar -C dist -czf "${{ matrix.archive }}" .

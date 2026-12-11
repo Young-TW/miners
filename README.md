@@ -1,6 +1,6 @@
 # Miners
 
-多人競技 Minesweeper，內建 **Rust + egui/eframe** 桌面前端，並提供不依賴 UI 框架的 `miners-client-core`，可重用於 GPUI、ratatui 或 headless client。由獨立伺服器裁定棋盤與計分，支援任意玩家自由組成任意隊伍，不會自動平衡人數。
+多人競技 Minesweeper，提供 **egui/eframe、GPUI 桌面與 ratatui 終端機前端**，並以不依賴 UI 框架的 `miners-client-core` 共用連線與同步。由獨立伺服器裁定棋盤與計分，支援任意玩家自由組成任意隊伍，不會自動平衡人數。
 
 ## 功能
 
@@ -28,13 +28,13 @@ cargo build --release --locked
 
 ### 一般 Rust 環境
 
-安裝 stable Rust（建議目前 stable；workspace 最低宣告 Rust 1.81），以及 eframe 在您的平台所需的視窗／OpenGL 開發函式庫，再執行：
+安裝 Rust **1.100 或更新版本**（GPUI 0.3.0 使用到此版本穩定的標準函式庫 API），以及桌面 UI 在您的平台所需的視窗／圖形開發函式庫，再執行：
 
 ```bash
 cargo build --release --locked
 ```
 
-Linux 若缺少套件，常見相依包含 `pkg-config`、X11/Wayland、`libxkbcommon` 與 OpenGL 開發檔。`flake.nix` 是可重現的完整範例。
+Linux 若缺少套件，常見相依包含 `pkg-config`、X11/Wayland、`libxkbcommon`、Fontconfig、OpenGL 開發檔與 Vulkan loader。`flake.nix` 是可重現的完整範例；只建 `miners-tui` 時不需要這些視窗系統套件。
 
 ### 啟動伺服器
 
@@ -53,13 +53,17 @@ cargo run --release -p miners-server -- --bind 0.0.0.0:7000
 
 請在防火牆允許 **TCP 7000**。其他玩家要使用主機的 LAN IP，不能使用各自電腦的 `127.0.0.1`。
 
-### 啟動 GUI
+### 選擇並啟動前端
 
-每個玩家開一個客戶端，同一台電腦也可開多個：
+每個玩家可獨立選擇桌面的 egui、GPUI，或終端機的 ratatui；三種前端連往同一個 server，不需要同時建置：
 
 ```bash
-cargo run --release -p miners
+cargo run --release -p miners        # 既有 egui / eframe GUI
+cargo run --release -p miners-gpui   # GPUI GUI
+cargo run --release -p miners-tui    # ratatui TUI
 ```
+
+對應的獨立建置指令為 `cargo build -p miners`、`cargo build -p miners-gpui` 與 `cargo build -p miners-tui`。前端 instructions 與快速鍵請見 [前端文件](docs/FRONTENDS.md)。
 
 1. 輸入玩家名稱與伺服器位址。
 2. 第一位玩家按 **Create room**，其他人輸入房碼再按 **Join room**。
@@ -100,7 +104,7 @@ cargo run --release -p miners
 ## 文件
 
 - [架構與低延遲同步設計](docs/ARCHITECTURE.md)
-- [GPUI／ratatui／headless 前端接入](docs/FRONTENDS.md)
+- [egui／GPUI／ratatui 前端操作與接入指南](docs/FRONTENDS.md)
 - [Wire protocol v2](docs/PROTOCOL.md)
 - [自動／手動測試與驗收](docs/TESTING.md)
 
@@ -108,7 +112,7 @@ cargo run --release -p miners
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
 cargo run -p miners-protocol --example size
 ```
@@ -124,6 +128,8 @@ crates/
   server/     # Tokio 多房間 actor、TCP、有界廣播與重連
   client-core/ # 無 UI 依賴的 client runtime、socket、差量同步與棋盤幾何
   client/     # egui/eframe adapter、Painter、主題與原生啟動器
+  gpui/       # GPUI adapter、單一棋盤 canvas 與深淺色主題
+  tui/        # ratatui adapter、鍵盤指令、棋盤游標與 terminal 還原
 docs/         # 架構、協定與測試文件
 ```
 
