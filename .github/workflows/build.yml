@@ -1,0 +1,54 @@
+name: Build executables
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: Linux
+            artifact: miners-linux
+            suffix: ""
+          - os: windows-latest
+            platform: Windows
+            artifact: miners-windows
+            suffix: .exe
+          - os: macos-latest
+            platform: macOS
+            artifact: miners-macos
+            suffix: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux window-system build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev pkg-config
+      - uses: Swatinem/rust-cache@v2
+      - name: Build server and client
+        run: cargo build --release --locked --package miners-server --package miners
+      - name: Collect executables
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/release/miners${{ matrix.suffix }}" dist/
+          cp "target/release/miners-server${{ matrix.suffix }}" dist/
+      - name: Upload executables
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/
+          if-no-files-found: error
