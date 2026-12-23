@@ -1,9 +1,8 @@
-name: Build executables
+name: Build release executables
 
 on:
-  push:
-  pull_request:
-  workflow_dispatch:
+  release:
+    types: [published]
 
 permissions:
   contents: read
@@ -33,6 +32,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux window-system build dependencies
         if: runner.os == 'Linux'
@@ -68,8 +69,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: Publish GitHub Release
-    if: startsWith(github.ref, 'refs/tags/v')
+    name: Upload GitHub Release assets
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -78,22 +78,18 @@ jobs:
       - name: Download build artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: miners-*
           path: release
           merge-multiple: true
-      - name: Publish release
+      - name: Upload release assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           assets=(release/miners-*)
           if [ "${#assets[@]}" -ne 3 ]; then
             echo "Expected exactly three release assets" >&2
             exit 1
           fi
-          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
-              --title "$GITHUB_REF_NAME" \
-              --generate-notes
-          fi
+          gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber

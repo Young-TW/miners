@@ -3784,7 +3784,7 @@ dependencies = [
 
 [[package]]
 name = "miners"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "eframe",
  "miners-client-core",
@@ -3794,7 +3794,7 @@ dependencies = [
 
 [[package]]
 name = "miners-client-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "miners-core",
  "miners-protocol",
@@ -3804,7 +3804,7 @@ dependencies = [
 
 [[package]]
 name = "miners-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "postcard",
  "rand 0.8.8",
@@ -3814,7 +3814,7 @@ dependencies = [
 
 [[package]]
 name = "miners-gpui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-channel",
  "env_logger",
@@ -3827,7 +3827,7 @@ dependencies = [
 
 [[package]]
 name = "miners-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "miners-core",
  "postcard",
@@ -3838,7 +3838,7 @@ dependencies = [
 
 [[package]]
 name = "miners-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "miners-core",
  "miners-protocol",
@@ -3849,7 +3849,7 @@ dependencies = [
 
 [[package]]
 name = "miners-tui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "crossterm",
  "miners-client-core",
