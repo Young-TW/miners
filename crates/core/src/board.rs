@@ -18,6 +18,7 @@ pub(crate) struct BoardOutcome {
     pub cells: Vec<CellView>,
     pub score_delta: i32,
     pub safe_revealed: u32,
+    pub safe_indices: Vec<u32>,
     pub mines_hit: u32,
 }
 
@@ -71,6 +72,43 @@ impl Board {
 
     pub fn remaining_safe(&self) -> u32 {
         self.remaining_safe
+    }
+
+    /// Returns the standard minimum-click difficulty of this mine layout (3BV).
+    ///
+    /// Each connected zero-opening, including its numbered boundary, costs one click. Every
+    /// remaining safe cell costs one more. This is independent of the current reveal state.
+    pub fn three_bv(&self) -> u32 {
+        let mut counted = vec![false; self.cells.len()];
+        let mut bv = 0;
+
+        for start in 0..self.cells.len() {
+            if self.cells[start].mine || self.cells[start].adjacent != 0 || counted[start] {
+                continue;
+            }
+            bv += 1;
+            let mut queue = VecDeque::from([start as u32]);
+            counted[start] = true;
+            while let Some(current) = queue.pop_front() {
+                if self.cells[current as usize].adjacent != 0 {
+                    continue;
+                }
+                for neighbor in self.neighbors(current) {
+                    let neighbor_usize = neighbor as usize;
+                    if !self.cells[neighbor_usize].mine && !counted[neighbor_usize] {
+                        counted[neighbor_usize] = true;
+                        queue.push_back(neighbor);
+                    }
+                }
+            }
+        }
+
+        bv + self
+            .cells
+            .iter()
+            .zip(counted)
+            .filter(|(cell, counted)| !cell.mine && !counted)
+            .count() as u32
     }
 
     pub fn is_finished(&self) -> bool {
@@ -130,6 +168,7 @@ impl Board {
         let mut changed = Vec::new();
         let mut score_delta = 0;
         let mut safe_revealed = 0;
+        let mut safe_indices = Vec::new();
         let mut mines_hit = 0;
 
         while let Some(current) = queue.pop_front() {
@@ -148,6 +187,7 @@ impl Board {
             } else {
                 score_delta += 1;
                 safe_revealed += 1;
+                safe_indices.push(current);
                 self.remaining_safe -= 1;
             }
             changed.push(self.view(current));
@@ -172,6 +212,10 @@ impl Board {
                 if was_hidden {
                     self.cells[index].state = CellState::Revealed;
                     self.cells[index].player = None;
+                    // Solving the board proves every remaining hidden mine correct even when
+                    // the player did not place a flag. Flagged mines are settled separately by
+                    // Match::integrate_outcome, so neither kind can receive this bonus twice.
+                    score_delta += 10;
                 }
                 if was_hidden || was_flagged {
                     // Correct flags stay flagged for bonus scoring. Their mine bit becomes
@@ -185,6 +229,7 @@ impl Board {
             cells: changed,
             score_delta,
             safe_revealed,
+            safe_indices,
             mines_hit,
         })
     }
@@ -512,6 +557,7 @@ impl Board {
             cells: Vec::new(),
             score_delta: 0,
             safe_revealed: 0,
+            safe_indices: Vec::new(),
             mines_hit: 0,
         }
     }
@@ -566,6 +612,30 @@ mod tests {
         assert_eq!(outcome.mines_hit, 0);
         assert!(board.finished);
         assert_eq!(outcome.cells.len(), 4);
+    }
+
+    #[test]
+    fn three_bv_counts_zero_openings_and_unconnected_numbered_cells() {
+        let mut numbered = Board::new(config(3, 3, 1, 1)).unwrap();
+        let layout: Vec<_> = (0..9)
+            .map(|index| (index == 4, u8::from(index != 4)))
+            .collect();
+        numbered.apply_layout(&layout);
+        assert_eq!(numbered.three_bv(), 8);
+
+        let mut one_opening = Board::new(config(3, 3, 1, 1)).unwrap();
+        one_opening.apply_layout(&[
+            (true, 0),
+            (false, 1),
+            (false, 0),
+            (false, 1),
+            (false, 1),
+            (false, 0),
+            (false, 0),
+            (false, 0),
+            (false, 0),
+        ]);
+        assert_eq!(one_opening.three_bv(), 1);
     }
 
     #[test]

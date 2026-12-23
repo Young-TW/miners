@@ -71,12 +71,14 @@ pub fn draw(frame: &mut Frame<'_>, area: Rect, app: &App) {
         plain(""),
         section("RULES & AUTHORITY"),
         plain("A reveal on a revealed number requests a chord; only the server checks flags."),
-        plain("Safe reveal +1 · mine reveal -5 · final correct flag +10 / wrong flag -2."),
+        plain("Safe reveal +1 · mine -5 · correct flag/auto-solved mine +10 · wrong flag -2."),
         plain("Reveal every safe cell to complete; marking every mine alone is not enough."),
     ]);
     if racing {
         lines.extend([
             plain("Race: each occupied team has a private board with identical mine layouts."),
+            plain("First reveal of each safe coordinate across all teams earns an extra +1."),
+            plain("Finish bonus: round(3BV * 3BV/s), server-timed; exploded teams get none."),
             plain("Completed teams rank by finish order; exploded teams follow, earliest last."),
             plain("Your completed/exploded race board stops accepting actions immediately."),
         ]);

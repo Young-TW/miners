@@ -444,7 +444,7 @@ impl MinersApp {
                 } else {
                     ui.add_space(8.0);
                     ui.label("Safe cell +1 · Mine −5");
-                    ui.label("Finish: correct flag +10 · wrong flag −2");
+                    ui.label("Finish: correct flag or auto-solved mine +10 · wrong flag −2");
                     ui.small("Reveal every safe cell to finish. Marking every mine is not enough.");
                 }
                 ui.add_space(10.0);
@@ -739,10 +739,12 @@ impl MinersApp {
                 ui.label("A zero opens an empty region automatically. Numbers count adjacent mines.");
                 ui.add_space(6.0);
                 ui.label("Safe reveal: +1 per cell • Mine reveal: −5");
-                ui.label("Correct flags: +10 • Wrong flags: −2 at the end of the round");
+                ui.label("Correct flags or auto-solved mines: +10 • Wrong flags: −2 at the end of the round");
                 if racing {
                     ui.label("Your team has a private board; every team has exactly the same mines.");
                     ui.label("The common center opens automatically and awards no opening score.");
+                    ui.label("First team to reveal each safe coordinate: extra +1, including flood-fill and chord.");
+                    ui.label("Finish bonus: round(3BV × 3BV/s), timed by the server; no bonus after exploding.");
                     ui.label("Completed teams rank by finish order. Exploded teams follow, earliest explosion last.");
                     ui.label("The round ends after every occupied team completes or explodes.");
                 } else {

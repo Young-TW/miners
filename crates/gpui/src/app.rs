@@ -17,6 +17,13 @@ use crate::{
     theme::{self, Appearance, Palette},
 };
 
+// GPUI 0.3 maps .SystemUIFont to IBM Plex Sans on Linux, which is not a standard system font.
+const UI_FONT_FAMILY: &str = if cfg!(target_os = "linux") {
+    "DejaVu Sans"
+} else {
+    ".SystemUIFont"
+};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InputField {
     Server,
@@ -753,7 +760,7 @@ impl MinersView {
                                 if config.no_guess { palette.success } else { palette.muted },
                             ))
                             .child(div().text_sm().text_color(palette.muted).child("Reveal every safe cell to finish. Marking every mine is not enough."))
-                            .child(div().text_sm().child("Safe reveal +1 · Mine −5 · Correct flag +10 · Wrong flag −2")),
+                            .child(div().text_sm().child("Safe reveal +1 · Mine −5 · Correct flag/auto-solved mine +10 · Wrong flag −2")),
                     ),
             )
             .children(self.form_error.as_ref().map(|error| status_card(error, palette, palette.danger)))
@@ -993,9 +1000,11 @@ impl MinersView {
                     )),
             )
             .child("Reveal hidden cells; click a revealed number to chord when adjacent flags match.")
-            .child("Safe reveal +1 · Mine −5 · Correct flag +10 · Wrong flag −2 at round end.")
+            .child("Safe reveal +1 · Mine −5 · Correct flag/auto-solved mine +10 · Wrong flag −2 at round end.")
             .child("Yellow borders are pending ACK. You must reveal every safe cell; flagging every mine is not enough.")
             .child("Race teams use private boards with identical mines. Finished and exploded teams cannot act again.")
+            .child("Race: first reveal of each safe coordinate earns an extra +1 across all teams.")
+            .child("Race finish: +round(3BV × 3BV/s), timed by the server; exploded teams receive none.")
     }
 }
 
@@ -1034,7 +1043,7 @@ impl Render for MinersView {
             .flex_col()
             .bg(palette.window)
             .text_color(palette.text)
-            .font_family(".SystemUIFont")
+            .font_family(UI_FONT_FAMILY)
             .child(
                 div()
                     .h(px(58.0))

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -7,6 +8,8 @@ use crate::types::{
     Action, CellView, GameConfig, GameMode, GamePhase, Player, PlayerId, RaceStatus, RaceTeam,
     RoomSnapshot, RuleError, Team, TeamId, TeamScore, TeamStats,
 };
+
+const RACE_FIRST_REVEAL_BONUS: i32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchUpdate {
@@ -34,6 +37,9 @@ pub struct Match {
     config: GameConfig,
     board: Board,
     race_boards: BTreeMap<TeamId, RaceBoard>,
+    race_claimed_safe: BTreeSet<u32>,
+    race_three_bv: u32,
+    race_started_at: Option<Instant>,
     completed: Vec<TeamId>,
     exploded: Vec<TeamId>,
     phase: GamePhase,
@@ -50,6 +56,9 @@ impl Match {
             config,
             board: Board::new(config)?,
             race_boards: BTreeMap::new(),
+            race_claimed_safe: BTreeSet::new(),
+            race_three_bv: 0,
+            race_started_at: None,
             completed: Vec::new(),
             exploded: Vec::new(),
             phase: GamePhase::Lobby,
@@ -238,12 +247,16 @@ impl Match {
                 self.players.values().map(|player| player.team).collect();
             let mut template = Board::new(self.config)?;
             template.open_center()?;
-            Some((active, template))
+            let three_bv = template.three_bv();
+            Some((active, template, three_bv))
         } else {
             None
         };
 
         self.race_boards.clear();
+        self.race_claimed_safe.clear();
+        self.race_three_bv = 0;
+        self.race_started_at = None;
         self.completed.clear();
         self.exploded.clear();
         self.ranking.clear();
@@ -253,7 +266,8 @@ impl Match {
         }
         self.winners.clear();
 
-        if let Some((active, template)) = race_template {
+        if let Some((active, template, three_bv)) = race_template {
+            self.race_three_bv = three_bv;
             for id in active {
                 let board = template.clone();
                 let status = if board.is_finished() {
@@ -264,6 +278,7 @@ impl Match {
                 };
                 self.race_boards.insert(id, RaceBoard { board, status });
             }
+            self.race_started_at = Some(Instant::now());
         }
 
         self.phase = GamePhase::Playing;
@@ -280,6 +295,17 @@ impl Match {
     }
 
     pub fn apply(&mut self, player: PlayerId, action: Action) -> Result<MatchUpdate, RuleError> {
+        self.apply_at(player, action, Instant::now())
+    }
+
+    /// Applies an action at a supplied monotonic timestamp so race timing is deterministic in
+    /// tests and all scoring still comes from the server-side core.
+    fn apply_at(
+        &mut self,
+        player: PlayerId,
+        action: Action,
+        now: Instant,
+    ) -> Result<MatchUpdate, RuleError> {
         if self.phase != GamePhase::Playing {
             return Err(RuleError::NotPlaying);
         }
@@ -292,7 +318,7 @@ impl Match {
         }
         let team = actor.team;
         if self.config.mode == GameMode::Race {
-            self.apply_race(player, team, action)
+            self.apply_race(player, team, action, now)
         } else {
             self.apply_shared(player, team, action)
         }
@@ -335,6 +361,7 @@ impl Match {
         player: PlayerId,
         team: TeamId,
         action: Action,
+        now: Instant,
     ) -> Result<MatchUpdate, RuleError> {
         let race = self
             .race_boards
@@ -362,6 +389,21 @@ impl Match {
             } else {
                 RaceStatus::Completed
             };
+        }
+
+        for &index in &outcome.safe_indices {
+            if self.race_claimed_safe.insert(index) {
+                outcome.score_delta = outcome.score_delta.saturating_add(RACE_FIRST_REVEAL_BONUS);
+            }
+        }
+        if solved && !exploded {
+            let elapsed = self
+                .race_started_at
+                .map(|started| now.saturating_duration_since(started))
+                .unwrap_or_default();
+            outcome.score_delta = outcome
+                .score_delta
+                .saturating_add(race_speed_bonus(self.race_three_bv, elapsed));
         }
 
         let (cells, teams) = self.integrate_outcome(team, outcome, &flags);
@@ -411,7 +453,7 @@ impl Match {
         let mut touched_teams = vec![actor_team];
         {
             let team = self.teams.get_mut(&actor_team).expect("assigned team");
-            team.score += outcome.score_delta;
+            team.score = team.score.saturating_add(outcome.score_delta);
             team.stats.safe_revealed += outcome.safe_revealed;
             team.stats.mines_hit += outcome.mines_hit;
         }
@@ -425,10 +467,10 @@ impl Match {
             }
             let team = self.teams.get_mut(&team_id).expect("assigned team");
             if *correct {
-                team.score += 10;
+                team.score = team.score.saturating_add(10);
                 team.stats.correct_flags += 1;
             } else {
-                team.score -= 2;
+                team.score = team.score.saturating_sub(2);
                 team.stats.wrong_flags += 1;
             }
         }
@@ -563,6 +605,17 @@ impl Match {
     fn bump_revision(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
+}
+
+fn race_speed_bonus(three_bv: u32, elapsed: Duration) -> i32 {
+    if three_bv == 0 || elapsed.is_zero() {
+        return 0;
+    }
+    let three_bv = f64::from(three_bv);
+    let three_bv_per_second = three_bv / elapsed.as_secs_f64();
+    (three_bv * three_bv_per_second)
+        .round()
+        .clamp(0.0, f64::from(i32::MAX)) as i32
 }
 
 fn clean_name(name: String, team: bool) -> Result<String, RuleError> {
@@ -854,22 +907,95 @@ mod tests {
         assert_eq!(update.phase, GamePhase::Playing);
         assert_eq!(update.race_teams[0].status, RaceStatus::Racing);
 
+        let completed_at = game.race_started_at.unwrap() + Duration::from_secs(3);
         let update = game
-            .apply(
+            .apply_at(
                 1,
                 Action::Reveal {
                     index: hidden_safe[1],
                 },
+                completed_at,
             )
             .unwrap();
         assert_eq!(update.phase, GamePhase::Finished);
         assert_eq!(update.race_teams[0].status, RaceStatus::Completed);
         assert_eq!(update.teams[0].stats.safe_revealed, 2);
         assert_eq!(update.teams[0].stats.correct_flags, 1);
-        // The common center reveal is unscored: two player reveals plus one flag bonus.
-        assert_eq!(update.teams[0].score, 12);
+        assert_eq!(game.race_three_bv, 3);
+        // Two base reveals (+2), two first-open bonuses (+2), one flag (+10), and
+        // round(3BV * 3BV/s) = round(3 * 3/3) = +3 after exactly three seconds.
+        assert_eq!(update.teams[0].score, 17);
         assert_eq!(update.ranking, vec![1]);
         assert_eq!(update.winners, vec![1]);
+        assert_eq!(
+            game.apply(
+                1,
+                Action::Reveal {
+                    index: hidden_safe[1],
+                },
+            ),
+            Err(RuleError::NotPlaying)
+        );
+        assert_eq!(game.teams[&1].score, 17);
+    }
+
+    #[test]
+    fn race_auto_revealed_mine_awards_completion_bonus_without_flag() {
+        let mut game = Match::new(GameConfig {
+            width: 2,
+            height: 2,
+            mines: 1,
+            seed: 9,
+            mode: GameMode::Race,
+            no_guess: false,
+        })
+        .unwrap();
+        game.add_team(1, "Red").unwrap();
+        game.add_player(1, "Alice", 1).unwrap();
+        game.start().unwrap();
+        let mine = (0..4)
+            .find(|&index| game.race_boards[&1].board.is_mine(index).unwrap())
+            .unwrap();
+        let hidden_safe: Vec<u32> = (0..4)
+            .filter(|&index| {
+                let board = &game.race_boards[&1].board;
+                !board.is_mine(index).unwrap()
+                    && board.snapshot()[index as usize].state == CellState::Hidden
+            })
+            .collect();
+        game.apply(
+            1,
+            Action::Reveal {
+                index: hidden_safe[0],
+            },
+        )
+        .unwrap();
+
+        let completed_at = game.race_started_at.unwrap() + Duration::from_secs(3);
+        let update = game
+            .apply_at(
+                1,
+                Action::Reveal {
+                    index: hidden_safe[1],
+                },
+                completed_at,
+            )
+            .unwrap();
+        assert_eq!(update.teams[0].stats.correct_flags, 0);
+        // Base reveals (+2), first-open bonuses (+2), speed (+3), and the unflagged mine (+10).
+        assert_eq!(update.teams[0].score, 17);
+        let automatic = update.cells.iter().find(|cell| cell.index == mine).unwrap();
+        assert_eq!(automatic.state, CellState::Revealed);
+        assert!(automatic.mine);
+    }
+
+    #[test]
+    fn race_speed_bonus_is_linear_in_three_bv_per_second() {
+        assert_eq!(race_speed_bonus(100, Duration::from_secs(50)), 200);
+        assert_eq!(race_speed_bonus(100, Duration::from_secs(20)), 500);
+        assert_eq!(race_speed_bonus(100, Duration::from_secs(3)), 3333);
+        assert_eq!(race_speed_bonus(0, Duration::from_secs(1)), 0);
+        assert_eq!(race_speed_bonus(100, Duration::ZERO), 0);
     }
 
     #[test]
@@ -912,7 +1038,7 @@ mod tests {
     }
 
     #[test]
-    fn revealing_all_safe_cells_keeps_correct_flags_and_awards_bonus() {
+    fn revealing_all_safe_cells_awards_flagged_and_unflagged_mine_bonuses() {
         let mut game = Match::new(GameConfig {
             width: 3,
             height: 3,
@@ -930,6 +1056,9 @@ mod tests {
                 game.board.is_mine(index).unwrap()
                     && game.board.snapshot()[index as usize].state == CellState::Hidden
             })
+            .unwrap();
+        let unflagged_mine = (0..9)
+            .find(|&index| game.board.is_mine(index).unwrap() && index != flagged_mine)
             .unwrap();
         game.apply(
             1,
@@ -956,11 +1085,16 @@ mod tests {
         assert_eq!(team.stats.safe_revealed, 7);
         assert_eq!(team.stats.mines_hit, 0);
         assert_eq!(team.stats.correct_flags, 1);
-        assert_eq!(team.score, 17);
+        // Seven safe cells (+7), one flagged mine (+10), and one automatically revealed mine
+        // (+10). The statistic still counts only flags explicitly placed by the team.
+        assert_eq!(team.score, 27);
         let final_snapshot = game.snapshot("DONE");
         let flag = &final_snapshot.cells[flagged_mine as usize];
         assert_eq!(flag.state, CellState::Flagged);
         assert!(flag.mine);
+        let automatic = &final_snapshot.cells[unflagged_mine as usize];
+        assert_eq!(automatic.state, CellState::Revealed);
+        assert!(automatic.mine);
     }
 
     #[test]
@@ -1121,6 +1255,32 @@ mod tests {
     }
 
     #[test]
+    fn race_first_safe_reveal_bonus_is_claimed_once_across_teams() {
+        let mut game = race_game(2);
+        let mines = game.race_boards[&1].board.mine_layout();
+        let index = game
+            .snapshot_for("RACE", 1)
+            .cells
+            .iter()
+            .find(|cell| cell.state == CellState::Hidden && !mines[cell.index as usize])
+            .unwrap()
+            .index;
+
+        let first = game.apply(1, Action::Reveal { index }).unwrap();
+        let first_score = first.teams.iter().find(|team| team.id == 1).unwrap();
+        let revealed = first_score.stats.safe_revealed;
+        assert!(revealed > 0);
+        assert_eq!(first_score.score, revealed as i32 * 2);
+        assert_eq!(game.race_claimed_safe.len(), revealed as usize);
+
+        let second = game.apply(2, Action::Reveal { index }).unwrap();
+        let second_score = second.teams.iter().find(|team| team.id == 2).unwrap();
+        assert_eq!(second_score.stats.safe_revealed, revealed);
+        assert_eq!(second_score.score, revealed as i32);
+        assert_eq!(game.race_claimed_safe.len(), revealed as usize);
+    }
+
+    #[test]
     fn race_teammates_share_their_private_board() {
         let mut game = Match::new(GameConfig {
             mode: GameMode::Race,
@@ -1185,6 +1345,7 @@ mod tests {
     fn race_restart_keeps_mode_and_recreates_identical_boards() {
         let mut game = race_game(2);
         solve_team(&mut game, 1);
+        assert!(!game.race_claimed_safe.is_empty());
         let mine = hidden_mine(&game, 2);
         game.apply(2, Action::Reveal { index: mine }).unwrap();
         assert_eq!(game.phase(), GamePhase::Finished);
@@ -1200,6 +1361,9 @@ mod tests {
         );
         assert!(game.completed.is_empty());
         assert!(game.exploded.is_empty());
+        assert!(game.race_claimed_safe.is_empty());
+        assert!(game.race_three_bv > 0);
+        assert!(game.race_started_at.is_some());
         assert_eq!(game.winners, Vec::<TeamId>::new());
         assert!(game.teams.values().all(|team| team.score == 0));
     }
