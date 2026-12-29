@@ -1,4 +1,4 @@
-# 三種前端與 headless client 接入
+# 四種前端與 headless client 接入
 
 ## 建置與啟動
 
@@ -9,15 +9,16 @@
 | `miners` | egui / eframe | `cargo run -p miners` |
 | `miners-gpui` | GPUI 0.3 | `cargo run -p miners-gpui` |
 | `miners-tui` | ratatui 0.30 / crossterm | `cargo run -p miners-tui` |
+| `osu/Miners.Desktop` | osu!framework / .NET 10 | `nix-shell -p dotnet-sdk_10 --run 'dotnet run --project osu/Miners.Desktop/Miners.Desktop.csproj'` |
 | `miners-client-core` | 無 UI 的共用 library | `cargo check -p miners-client-core` |
 
 將 `-p` 改為 `cargo build -p <package>` 可只建置所需前端。需要 1.100 以上 Rust；桌面 Linux 相依套件請見 `flake.nix`，TUI 不依賴圖形視窗函式庫。
 
-三種前端均提供建房完整設定、房碼加入、Lobby 分隊／FFA、主辦者開始、棋盤 reveal／插旗／chord、Shared／Race 計分板、狀態及 Ping／Action RTT、斷線重連與完成後再開局。私有 seed 與對手棋盤只由伺服器管理。
+四種前端均提供建房完整設定、房碼加入、Lobby 分隊／FFA、主辦者開始、棋盤 reveal／插旗／chord、Shared／Race 計分板、狀態及 Ping／Action RTT、斷線重連與完成後再開局。私有 seed 與對手棋盤只由伺服器管理。
 
 ## 原則：共用 client runtime，不強行共用 Widget tree
 
-egui、GPUI 與 ratatui 的繪製與版面模型不同。Miners 因此共用**連線生命週期、同步狀態機、操作語意與棋盤幾何**，不要求三種前端共用按鈕、卡片、Painter 或 Scene 型別。
+egui、GPUI 與 ratatui 的繪製與版面模型不同。Miners 因此在三個 Rust 前端間共用**連線生命週期、同步狀態機、操作語意與棋盤幾何**，不要求三種前端共用按鈕、卡片、Painter 或 Scene 型別。osu!framework 是獨立 .NET adapter，實作相同的狀態語意與傳輸協定，但無法直接引用 Cargo library。
 
 ```text
 ┌──────────────┐  ┌──────────────┐  ┌──────────────┐
@@ -50,7 +51,7 @@ miners-protocol = { path = "../protocol" }
 # 再加上 gpui，或 ratatui + terminal backend。
 ```
 
-Repository 已提供三種可獨立選擇的實作：`crates/client`（`miners`，egui）、`crates/gpui`（`miners-gpui`）與 `crates/tui`（`miners-tui`，ratatui）。新增其他 headless adapter 時，也應遵循相同的依賴邊界。
+Repository 已提供三種可獨立選擇的 Rust 實作：`crates/client`（`miners`，egui）、`crates/gpui`（`miners-gpui`）與 `crates/tui`（`miners-tui`，ratatui）。`osu/Miners.Desktop` 則是第四種、獨立 .NET 10 專案。新增其他 headless adapter 時，也應遵循相同的依賴邊界。
 
 ## 共用 API
 
@@ -142,6 +143,16 @@ let snapshot = client.state().snapshot.as_ref();
 - 以 `cell_index` 將游標轉成 row-major index；terminal 版面負責 glyph 寬高與 clipping，不能假定一個字元是正方形。
 - full snapshot 或尺寸改變後 clamp 游標；可在小視窗捲到所選格，不以超出 snapshot 的舊座標送操作。
 - terminal guard 負責離開 alternate screen、還原 raw mode 與顯示游標；退出時呼叫 `leave`，panic 與一般錯誤都不能留下損壞的 terminal。
+
+## osu!framework adapter
+
+實作位於 `osu/Miners.Desktop`。使用語言原生 drawable，不以模擬另一個 UI 的方式重繪既有 egui：首頁包含斜切選單、圓形主按鈕與動畫，另外還有完整連線設定、Lobby、棋盤及即時計分板。操作、設定與網路語意請見 [osu README](../osu/README.md)。
+
+- `MinersGame.Update` 只在 UI thread 呼叫 `MinersClient.Poll()`；沒有 socket 對 Drawable 的跨 thread callback。
+- `Networking/Postcard.cs` 對應 protocol v2 的 ULEB128、signed zigzag、enum variant、Option、Vec、UTF-8 與 bounded frame；不是 JSON 相容層。
+- `Networking/MinersClient.cs` 複製共用 client 的 revision-gap／Resync、pending/ACK、同格去重、Ping 及 reconnect 行為。
+- Rust 協定的欄位或 variant 順序有 breaking change 時，需提高版本並同步修改 C# models／codec。
+- 棋盤與 hit test 都在同一個 osu `grid` 座標空間等比縮放；黃色邊框為 pending ACK，畫面不做本地翻格或計分。
 
 ## 新前端驗收清單
 

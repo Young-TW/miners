@@ -1,6 +1,8 @@
 /target/
 /.cache/
 /.tools/
+**/bin/
+**/obj/
 /result
 *.log
 .DS_Store

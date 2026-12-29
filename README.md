@@ -1,6 +1,6 @@
 # Miners
 
-多人競技 Minesweeper，提供 **egui/eframe、GPUI 桌面與 ratatui 終端機前端**，並以不依賴 UI 框架的 `miners-client-core` 共用連線與同步。由獨立伺服器裁定棋盤與計分，支援任意玩家自由組成任意隊伍，不會自動平衡人數。
+多人競技 Minesweeper，提供 **egui/eframe、GPUI、osu!framework 桌面與 ratatui 終端機前端**，並以不依賴 UI 框架的 `miners-client-core` 共用連線與同步。由獨立伺服器裁定棋盤與計分，支援任意玩家自由組成任意隊伍，不會自動平衡人數。
 
 ## 功能
 
@@ -14,6 +14,7 @@
 - 斷線身分重連、再開新局；共享與競速模式都保留原有低延遲同步。
 - 共享模式首次有效 reveal 保證安全；兩種模式都有空白連鎖、插旗、數字 chord。
 - macOS 風格圓角介面、系統藍 accent、深／淺色主題、隨視窗等比縮放的棋盤、旗幟模式、即時 Ping 與操作 RTT。
+- 獨立 osu!framework 前端提供 lazer 風格的粉紫斜切選單、動畫主頁、連線設定、Lobby 與即時棋盤／計分板。
 - TCP `TCP_NODELAY` + compact binary protocol；只同步變更的格子與隊伍分數。
 - 完整 revision 檢查、差量 gap 偵測與全快照重新同步。
 - 伺服器不傳送私有 generation seed 或尚未公開的地雷位置。
@@ -56,15 +57,18 @@ cargo run --release -p miners-server -- --bind 0.0.0.0:7000
 
 ### 選擇並啟動前端
 
-每個玩家可獨立選擇桌面的 egui、GPUI，或終端機的 ratatui；三種前端連往同一個 server，不需要同時建置：
+每個玩家可獨立選擇桌面的 egui、GPUI、osu!framework，或終端機的 ratatui；四種前端連往同一個 server，不需要同時建置：
 
 ```bash
 cargo run --release -p miners        # 既有 egui / eframe GUI
 cargo run --release -p miners-gpui   # GPUI GUI
 cargo run --release -p miners-tui    # ratatui TUI
+nix-shell -p dotnet-sdk_10 --run 'dotnet run --project osu/Miners.Desktop/Miners.Desktop.csproj' # osu!framework GUI
 ```
 
-對應的獨立建置指令為 `cargo build -p miners`、`cargo build -p miners-gpui` 與 `cargo build -p miners-tui`。前端 instructions 與快速鍵請見 [前端文件](docs/FRONTENDS.md)。
+osu!framework 前端採獨立 C#/.NET 10 專案，其 lazer 風格介面與啟動需求另見 [osu README](osu/README.md)。
+
+Rust 前端的獨立建置指令為 `cargo build -p miners`、`cargo build -p miners-gpui` 與 `cargo build -p miners-tui`；C# 前端可用 `dotnet build osu/Miners.Desktop/Miners.Desktop.csproj`。前端 instructions 與快速鍵請見 [前端文件](docs/FRONTENDS.md)。
 
 1. 輸入玩家名稱與伺服器位址。
 2. 第一位玩家按 **Create room**，其他人輸入房碼再按 **Join room**。
@@ -133,6 +137,7 @@ crates/
   client/     # egui/eframe adapter、Painter、主題與原生啟動器
   gpui/       # GPUI adapter、單一棋盤 canvas 與深淺色主題
   tui/        # ratatui adapter、鍵盤指令、棋盤游標與 terminal 還原
+osu/          # 獨立 .NET 10 / osu!framework adapter 與 postcard v2 codec
 docs/         # 架構、協定與測試文件
 ```
 
